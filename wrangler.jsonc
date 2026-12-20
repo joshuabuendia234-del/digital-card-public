@@ -22,7 +22,7 @@
   },
   "vars": {
     "PUBLIC_SITE_URL": "https://digitalcard.waltermediastudio.com",
-    "CLIENT_PANEL_URL": "https://panel.digitalcard.waltermediastudio.com",
+    "CLIENT_PANEL_URL": "https://digitalcardclient.waltermediastudio.com",
     "DEFAULT_TIMEZONE": "America/Mexico_City",
     "LEGAL_VERSION": "2026.2-LFPDPPP-UNIFIED"
   },
