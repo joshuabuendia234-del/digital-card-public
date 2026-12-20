@@ -1,0 +1,10 @@
+/* Tema 1: Corporativo (Azul marino sobrio + encabezado cliente siempre oro sobre negro) */
+.theme-corporativo {
+  --page-bg: #eef2f7;
+  --card-bg: #ffffff;
+  --text-main: #0f172a;
+  --text-muted: #475569;
+  --accent: #1e3a8a;
+  --accent-text: #ffffff;
+  --border-color: rgba(30, 58, 138, 0.16);
+}

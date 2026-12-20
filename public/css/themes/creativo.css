@@ -1,0 +1,10 @@
+/* Tema 3: Creativo (Paleta vibrante editorial + encabezado cliente siempre oro sobre negro) */
+.theme-creativo {
+  --page-bg: #fdf4ff;
+  --card-bg: #ffffff;
+  --text-main: #1f1235;
+  --text-muted: #6b5b7b;
+  --accent: #a21caf;
+  --accent-text: #ffffff;
+  --border-color: rgba(162, 28, 175, 0.18);
+}

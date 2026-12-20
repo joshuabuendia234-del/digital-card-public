@@ -1,0 +1,10 @@
+/* Tema 5: Industrial (Gris acero + acento ámbar + encabezado cliente siempre oro sobre negro) */
+.theme-industrial {
+  --page-bg: #1c1e21;
+  --card-bg: #26292e;
+  --text-main: #f3f4f6;
+  --text-muted: #9ca3af;
+  --accent: #f59e0b;
+  --accent-text: #111827;
+  --border-color: rgba(245, 158, 11, 0.28);
+}

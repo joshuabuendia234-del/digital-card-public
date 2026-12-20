@@ -1,0 +1,10 @@
+/* Tema 2: Minimalista (Blanco puro + líneas finas + encabezado cliente siempre oro sobre negro) */
+.theme-minimalista {
+  --page-bg: #fafafa;
+  --card-bg: #ffffff;
+  --text-main: #18181b;
+  --text-muted: #71717a;
+  --accent: #18181b;
+  --accent-text: #ffffff;
+  --border-color: rgba(24, 24, 27, 0.12);
+}
