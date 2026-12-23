@@ -5,13 +5,12 @@ export interface PublicProfileData {
   profile: Record<string, unknown>;
   ownerLegalName: string;
   media: Array<Record<string, unknown>>;
-  metrics: { visits: number; nfc_taps: number; vcard_downloads: number };
+  metrics: { visits: number; vcard_downloads: number };
   ratingAvg: number;
   ratingCount: number;
   privacyNoticeText: string;
   courtesyUrl: string;
   canonicalUrl: string;
-  fromNfc: boolean;
 }
 
 const VALID_THEMES = new Set(["corporativo", "minimalista", "creativo", "ejecutivo", "industrial"]);
@@ -21,7 +20,7 @@ export function renderPausedOrSuspendedPage(status: string, displayName: string,
   const msg =
     status === "suspended"
       ? "Este perfil ha sido suspendido por el administrador de la plataforma."
-      : "Este servicio se encuentra temporalmente En Pausa. Sus datos, fotos, código QR y enlace NFC permanecen intactos hasta su renovación.";
+      : "Este servicio se encuentra temporalmente En Pausa. Sus datos, fotos, enlace y código QR permanecen intactos hasta su renovación.";
   return `<!DOCTYPE html>
 <html lang="es">
 <head>
@@ -45,29 +44,22 @@ export function renderPausedOrSuspendedPage(status: string, displayName: string,
 </html>`;
 }
 
-/**
- * Renderizado SSR estrictamente Marca Blanca:
- * - Oculta por completo el nombre y logotipo de DIGITAL CARD.
- * - Encabezado del cliente SIEMPRE fijo en letras doradas (#D4AF37) sobre fondo negro (#000000) en los 5 temas.
- * - Cero botones de edición ni scripts administrativos en pantalla.
- * - Renderizado condicional total: cualquier sección vacía se omite sin huecos.
- * - Maquetación diferenciada: Credencial compacta (<=480px) para Virtual/NFC/Llavero vs Sitio Web completo (<=1160px) para Página Web.
- */
 export function renderPublicProfileHtml(data: PublicProfileData): string {
   const p = data.profile;
   const isWeb = p.profile_type === "web";
   const theme = VALID_THEMES.has(String(p.theme || "")) ? String(p.theme) : "corporativo";
   const displayName = String(p.public_alias || data.ownerLegalName || "Perfil Profesional");
-  const profession = String(p.profession_or_category || "");
+  const profession = String(p.especialidad || p.profession_or_category || "");
   const tagline = String(p.tagline || "");
   const about = String(p.about_text || "");
-  const address = String(p.address_text || "");
   const mapsUrl = isValidGoogleMapsUrl(String(p.maps_url || "")) ? String(p.maps_url) : "";
   const emailPublic = String(p.email_public || "");
   const phoneCC = String(p.phone_country_code || "52").replace(/\D/g, "");
   const phoneNum = String(p.phone_number || "").replace(/\D/g, "");
   const waCC = String(p.whatsapp_country_code || phoneCC || "52").replace(/\D/g, "");
   const waNum = String(p.whatsapp_number || phoneNum || "").replace(/\D/g, "");
+  const estadoOrigen = String(p.estado_origen || p.state_name || "");
+  const municipio = String(p.municipio || p.municipality_name || "");
 
   const secondaryPhones = safeJsonParse<Array<{ label?: string; number?: string }>>(
     String(p.secondary_phones_json || "[]"),
@@ -86,6 +78,7 @@ export function renderPublicProfileHtml(data: PublicProfileData): string {
     (f) => f && f.q && f.a
   );
   const socials = safeJsonParse<Record<string, string>>(String(p.socials_json || "{}"), {});
+  const clientPayments = safeJsonParse<Record<string, string>>(String(p.payment_links_json || "{}"), {});
   const coverageStates = safeJsonParse<string[]>(String(p.coverage_states_json || "[]"), []);
 
   const gallery = data.media.filter((m) => m.media_type === "gallery" && m.r2_key);
@@ -104,7 +97,6 @@ export function renderPublicProfileHtml(data: PublicProfileData): string {
     : "";
   const telHref = phoneNum ? `tel:+${phoneCC}${phoneNum}` : "";
 
-  // Redes sociales activas (solo las que tienen contenido)
   const socialDefs: Array<[string, string]> = [
     ["facebook", "Facebook"],
     ["tiktok", "TikTok"],
@@ -118,25 +110,46 @@ export function renderPublicProfileHtml(data: PublicProfileData): string {
       .filter(([key]) => socials[key] && isAllowedExternalUrl(socials[key]))
       .map(
         ([key, label]) =>
-          `<a class="social-pill" data-event="social" href="${escapeHtml(socials[key])}" target="_blank" rel="noopener">${escapeHtml(label)}</a>`
+          `<a class="social-pill" data-event="social" href="${escapeHtml(socials[key])}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`
       ),
     waHref
-      ? `<a class="social-pill social-wa" data-event="whatsapp" href="${escapeHtml(waHref)}" target="_blank" rel="noopener">WhatsApp</a>`
+      ? `<a class="social-pill social-wa" data-event="whatsapp" href="${escapeHtml(waHref)}" target="_blank" rel="noopener noreferrer">WhatsApp</a>`
       : "",
   ]
     .filter(Boolean)
     .join("");
 
+  // Pasarelas de pago PROPIAS del cliente: solo se muestran si tienen datos guardados; vacías se ocultan
+  const paymentDefs: Array<[string, string]> = [
+    ["paypal", "Pagar con PayPal"],
+    ["mercadopago", "Pagar con Mercado Pago"],
+    ["stripe", "Pagar con Stripe"],
+  ];
+  const paymentButtonsHtml = paymentDefs
+    .filter(([k]) => clientPayments[k] && isAllowedExternalUrl(clientPayments[k]))
+    .map(
+      ([key, label]) =>
+        `<a class="action-btn action-primary" href="${escapeHtml(clientPayments[key])}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`
+    )
+    .join("");
+
+  const paymentSectionHtml = paymentButtonsHtml
+    ? `<section id="pagos" class="module-card" data-card-tab="servicios">
+        <h2>Pagar en Línea</h2>
+        <div class="actions-bar">${paymentButtonsHtml}</div>
+      </section>`
+    : "";
+
   const hasSchedule = Boolean(schedule.summary || (schedule.open_hour && schedule.close_hour));
-  const hasLocation = Boolean(address || mapsUrl || p.state_name || coverageStates.length > 0);
+  const hasLocation = Boolean(mapsUrl || estadoOrigen || municipio || coverageStates.length > 0);
   const reviewsEnabled = Number(p.reviews_enabled) === 1;
 
-  // Navegación dinámica para Página Web (suprimiendo automáticamente toda sección vacía)
   const webNavItems: Array<[string, string]> = [["#inicio", "Inicio"]];
   if (about) webNavItems.push(["#quienes-somos", "Quiénes somos"]);
   if (gallery.length > 0 || videos.length > 0) webNavItems.push(["#galeria", "Galería"]);
   if (facilities.length > 0) webNavItems.push(["#instalaciones", "Nuestras instalaciones"]);
   if (costs.length > 0) webNavItems.push(["#costos", "Costos"]);
+  if (paymentButtonsHtml) webNavItems.push(["#pagos", "Pagar"]);
   if (promos.length > 0) webNavItems.push(["#promociones", "Promociones"]);
   if (hasSchedule) webNavItems.push(["#horario", "Horario"]);
   if (faqs.length > 0) webNavItems.push(["#faq", "FAQ"]);
@@ -164,12 +177,11 @@ export function renderPublicProfileHtml(data: PublicProfileData): string {
           ${heroImgUrl ? `<img class="web-hero-img" src="${escapeHtml(heroImgUrl)}" alt="Portada ${escapeHtml(displayName)}">` : ""}
           <div class="web-hero-overlay">
             ${tagline ? `<p class="web-hero-tagline">${escapeHtml(tagline)}</p>` : ""}
-            ${heroCtaUrl ? `<a class="action-btn action-primary" data-event="whatsapp" href="${escapeHtml(heroCtaUrl)}" target="_blank" rel="noopener">${escapeHtml(p.hero_cta_text || "Contactar ahora")}</a>` : ""}
+            ${heroCtaUrl ? `<a class="action-btn action-primary" data-event="whatsapp" href="${escapeHtml(heroCtaUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(p.hero_cta_text || "Contactar ahora")}</a>` : ""}
           </div>
         </section>`
       : "";
 
-  // Encabezado del cliente SIEMPRE fijo en letras doradas sobre fondo negro en los 5 temas
   const headerStarsHtml = reviewsEnabled
     ? `<div class="header-stars">★ ${data.ratingAvg.toFixed(1)} <span>(${data.ratingCount} opiniones)</span></div>`
     : "";
@@ -187,10 +199,9 @@ export function renderPublicProfileHtml(data: PublicProfileData): string {
       </div>
     </section>`;
 
-  // Botones de acción rápida (Contacto E.164, WhatsApp, vCard, Compartir, Copiar)
   const quickActionsHtml = `<section id="contacto" class="module-card actions-bar">
       ${telHref ? `<a class="action-btn" data-event="call" href="${escapeHtml(telHref)}">Llamar</a>` : ""}
-      ${waHref ? `<a class="action-btn action-wa" data-event="whatsapp" href="${escapeHtml(waHref)}" target="_blank" rel="noopener">WhatsApp</a>` : ""}
+      ${waHref ? `<a class="action-btn action-wa" data-event="whatsapp" href="${escapeHtml(waHref)}" target="_blank" rel="noopener noreferrer">WhatsApp</a>` : ""}
       <a class="action-btn action-primary" href="/api/public/profile/${encodeURIComponent(String(p.slug))}/vcard">Guardar Contacto (.vcf)</a>
       <button id="btn-share-wa" class="action-btn" type="button">Compartir</button>
       <button id="btn-copy-link" class="action-btn" type="button">Copiar enlace</button>
@@ -203,7 +214,6 @@ export function renderPublicProfileHtml(data: PublicProfileData): string {
       ${emailPublic ? `<a class="action-btn" href="mailto:${escapeHtml(emailPublic)}">${escapeHtml(emailPublic)}</a>` : ""}
     </section>`;
 
-  // Módulos condicionales (se omiten totalmente si están vacíos)
   const aboutHtml = about
     ? `<section id="quienes-somos" class="module-card" data-card-tab="info">
         <h2>Quiénes somos</h2>
@@ -221,13 +231,13 @@ export function renderPublicProfileHtml(data: PublicProfileData): string {
       </section>`
     : "";
 
+  // Ubicación sin colonia por privacidad y seguridad (solo Municipio, Estado y cobertura + Google Maps oficial)
   const locationHtml = hasLocation
     ? `<section id="ubicacion" class="module-card" data-card-tab="info">
         <h2>Ubicación y Cobertura</h2>
-        ${address ? `<p>${escapeHtml(address)}</p>` : ""}
-        ${p.state_name || p.municipality_name ? `<p class="muted-line">${escapeHtml([p.municipality_name, p.state_name].filter(Boolean).join(", "))}</p>` : ""}
+        ${municipio || estadoOrigen ? `<p>${escapeHtml([municipio, estadoOrigen].filter(Boolean).join(", "))}</p>` : ""}
         ${coverageStates.length > 0 ? `<p class="muted-line">Cobertura en: ${escapeHtml(coverageStates.join(", "))}</p>` : ""}
-        ${mapsUrl ? `<a class="action-btn" style="margin-top:0.6rem;" data-event="maps" href="${escapeHtml(mapsUrl)}" target="_blank" rel="noopener">Abrir en Google Maps</a>` : ""}
+        ${mapsUrl ? `<a class="action-btn" style="margin-top:0.6rem;" data-event="maps" href="${escapeHtml(mapsUrl)}" target="_blank" rel="noopener noreferrer">Abrir en Google Maps</a>` : ""}
       </section>`
     : "";
 
@@ -338,7 +348,6 @@ export function renderPublicProfileHtml(data: PublicProfileData): string {
       </section>`
     : "";
 
-  // Sistema de Doble Votación (1× libre vs 2× NIP de servicio contratado "Cliente con NIP")
   const reviewsHtml = reviewsEnabled
     ? `<section id="opiniones" class="module-card">
         <div class="row-between">
@@ -367,7 +376,6 @@ export function renderPublicProfileHtml(data: PublicProfileData): string {
       </section>`
     : "";
 
-  // Buzón de Quejas y Denuncias (no editable por el cliente)
   const complaintsHtml = `<section id="denuncias" class="module-card">
       <h2>Buzón de Quejas y Denuncias</h2>
       <p class="muted-line">Si detectas contenido ilícito, engañoso o suplantación de identidad, repórtalo de forma anónima (1 reporte por dispositivo).</p>
@@ -384,33 +392,30 @@ export function renderPublicProfileHtml(data: PublicProfileData): string {
       </form>
     </section>`;
 
-  // Pestañas compactas solo en vista Credencial (Virtual / NFC / Llavero) cuando existen módulos
   const cardTabsHtml = !isWeb
     ? `<nav id="card-compact-tabs" class="card-tabs" aria-label="Secciones de la tarjeta">
         <button class="card-tab active" data-target="all" type="button">Todo</button>
         ${about || hasSchedule || hasLocation ? `<button class="card-tab" data-target="info" type="button">Info</button>` : ""}
-        ${costs.length > 0 || promos.length > 0 ? `<button class="card-tab" data-target="servicios" type="button">Servicios</button>` : ""}
+        ${costs.length > 0 || promos.length > 0 || paymentButtonsHtml ? `<button class="card-tab" data-target="servicios" type="button">Servicios</button>` : ""}
         ${gallery.length > 0 || videos.length > 0 ? `<button class="card-tab" data-target="galeria" type="button">Galería</button>` : ""}
         ${certifications.length > 0 ? `<button class="card-tab" data-target="certificaciones" type="button">Logros</button>` : ""}
       </nav>`
     : "";
 
-  const totalVisits = data.metrics.visits + data.metrics.nfc_taps;
   const counterHtml =
     Number(p.show_visit_counter) === 1
-      ? `<div class="visit-counter">Visitas totales: <strong>${totalVisits}</strong> (Toques NFC: ${data.metrics.nfc_taps})</div>`
+      ? `<div class="visit-counter">Visitas totales: <strong>${data.metrics.visits}</strong></div>`
       : "";
 
   const floatingWaHtml =
     Number(p.show_floating_whatsapp) !== 0 && waHref
-      ? `<a class="floating-wa" data-event="whatsapp" href="${escapeHtml(waHref)}" target="_blank" rel="noopener" aria-label="WhatsApp">WhatsApp</a>`
+      ? `<a class="floating-wa" data-event="whatsapp" href="${escapeHtml(waHref)}" target="_blank" rel="noopener noreferrer" aria-label="WhatsApp">WhatsApp</a>`
       : "";
 
-  // Footer Marca Blanca (sin logotipo ni encabezado de DIGITAL CARD, con CTA cortesía 2x1 y modal Aviso de Privacidad LFPDPPP)
   const footerHtml = `<footer class="public-footer">
       ${counterHtml}
       <div class="footer-actions">
-        <a class="action-btn action-gold-cta" href="${escapeHtml(data.courtesyUrl)}">¿Quieres tu Paquete Integral 2x1 gratuito?</a>
+        <a class="action-btn action-gold-cta" href="${escapeHtml(data.courtesyUrl)}">¿Quieres tu Paquete Integral 2x1 gratuito (40 días)?</a>
         <button id="btn-open-privacy" class="action-btn" type="button">Aviso de Privacidad (LFPDPPP)</button>
       </div>
     </footer>`;
@@ -445,6 +450,7 @@ export function renderPublicProfileHtml(data: PublicProfileData): string {
     ${aboutHtml}
     ${scheduleHtml}
     ${costsHtml}
+    ${paymentSectionHtml}
     ${promosHtml}
     ${galleryHtml}
     ${facilitiesHtml}

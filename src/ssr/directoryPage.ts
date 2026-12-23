@@ -1,21 +1,9 @@
 import { escapeHtml } from "../lib/security";
 
-export interface DirectoryBanner {
-  image_url: string | null;
-  target_url: string;
-}
-
 export function renderDirectoryHtml(params: {
   panelUrl: string;
-  headerBanner: DirectoryBanner;
-  footerBanner: DirectoryBanner;
   privacyNoticeText: string;
 }): string {
-  const renderBanner = (b: DirectoryBanner) =>
-    b.image_url
-      ? `<a class="ad-banner-slot" href="${escapeHtml(b.target_url)}" target="_blank" rel="noopener"><img src="${escapeHtml(b.image_url)}" alt="Banner publicitario 800×200"></a>`
-      : `<a class="ad-banner-slot ad-banner-fallback" href="${escapeHtml(params.panelUrl)}"><span>DIGITAL CARD — Espacios Publicitarios 800×200</span></a>`;
-
   return `<!DOCTYPE html>
 <html lang="es">
 <head>
@@ -24,42 +12,77 @@ export function renderDirectoryHtml(params: {
   <title>Directorio Público — DIGITAL CARD</title>
   <link rel="stylesheet" href="/css/base.css">
 </head>
-<body class="directory-body">
+<body class="directory-body" data-panel-url="${escapeHtml(params.panelUrl)}">
+  <!-- Barra de navegación superior principal: Tarjeta Digital, 2x1, Página Web y Directorio -->
   <header class="dir-header">
     <div class="dir-header-inner">
       <span class="client-gold-name" style="font-size:clamp(1.2rem,2.4vw,1.8rem);">DIGITAL CARD</span>
-      <a class="action-btn action-gold-cta" href="${escapeHtml(params.panelUrl)}">Crear mi Tarjeta o Página Web</a>
+      <nav class="dir-top-nav" aria-label="Navegación principal">
+        <a class="action-btn" href="${escapeHtml(params.panelUrl)}/#plan-virtual">Tarjeta Digital</a>
+        <a class="action-btn" href="${escapeHtml(params.panelUrl)}/#plan-2x1">2x1</a>
+        <a class="action-btn" href="${escapeHtml(params.panelUrl)}/#plan-web">Página Web</a>
+        <a class="action-btn action-gold-cta" href="/directorio" aria-current="page">Directorio</a>
+      </nav>
     </div>
   </header>
 
   <main class="web-shell">
-    ${renderBanner(params.headerBanner)}
+    <!-- Banner publicitario dinámico por categoría (800×200 px; se colapsa sin hueco si modo_respaldo = 'oculto') -->
+    <div id="dir-banner-wrap" hidden></div>
 
+    <!-- Barra superior de búsqueda, 3 pestañas principales y filtros dinámicos -->
     <section class="module-card">
-      <h1>Directorio Público de Profesionistas, Negocios y Artistas</h1>
-      <p class="muted-line">Ordenado por calificación ponderada de estrellas (votos 1× y 2× Cliente con NIP) y total de opiniones.</p>
+      <div class="row-between">
+        <div>
+          <h1 style="font-size:clamp(1.2rem,2.4vw,1.7rem); color:#f8e28c;">Directorio Público</h1>
+          <p class="muted-line">Encuentra talento, profesionistas, oficios y servicios activos cerca de ti.</p>
+        </div>
+        <button id="btn-clear-filters" class="action-btn" type="button">Limpiar filtros</button>
+      </div>
+
+      <!-- 3 Pestañas Principales -->
+      <div class="dir-tabs" role="tablist" style="margin-top:0.9rem;">
+        <button class="dir-tab active" data-cat="Música y Entretenimiento" type="button">Música y Entretenimiento</button>
+        <button class="dir-tab" data-cat="Profesionistas y Oficios" type="button">Profesionistas y Oficios</button>
+        <button class="dir-tab" data-cat="Otro" type="button">Otro</button>
+      </div>
+
+      <!-- Filtros rápidos independientes (Música / Entretenimiento o Profesionistas / Oficios) -->
+      <div id="dir-quick-filters" class="dir-quick-row"></div>
+
+      <!-- Buscador y selectores en cascada (Estado -> Municipio sin colonia -> Especialidad/Oficio DISTINCT) -->
       <form id="dir-filter-form" class="dir-filters">
-        <input id="dir-q" type="search" placeholder="Buscar nombre, oficio, servicio o ciudad...">
-        <select id="dir-category">
-          <option value="">Todas las categorías</option>
-          <option value="Artístico y Eventos">Artístico y Eventos</option>
-          <option value="Profesionistas y Oficios">Profesionistas y Oficios</option>
-          <option value="Otro">Otro</option>
+        <input id="dir-q" type="search" placeholder="Buscar por nombre comercial, especialidad o descripción...">
+        <select id="dir-estado" aria-label="Estado">
+          <option value="">1. Todos los estados</option>
         </select>
-        <select id="dir-state">
-          <option value="">Todos los estados</option>
+        <select id="dir-municipio" aria-label="Municipio">
+          <option value="">2. Todos los municipios</option>
         </select>
-        <input id="dir-municipality" type="text" placeholder="Municipio / Ciudad">
-        <button class="action-btn action-primary" type="submit">Filtrar</button>
+        <select id="dir-especialidad" aria-label="Especialidad u oficio" hidden>
+          <option value="">Especialidad / Oficio</option>
+        </select>
+        <button class="action-btn action-gold-cta" type="submit">Buscar</button>
       </form>
+      <small id="dir-cascade-hint" class="muted-line" style="display:block; margin-top:0.5rem;" hidden></small>
     </section>
 
+    <!-- Estado de carga y resultados principales -->
+    <div id="dir-loading" class="muted-line" style="text-align:center;" hidden>Cargando directorio...</div>
     <section id="dir-results" class="dir-grid"></section>
 
-    ${renderBanner(params.footerBanner)}
+    <!-- Bloque SIEMPRE renderizado debajo cuando se filtra por Estado y Municipio: Sugerencias de Municipios Cercanos -->
+    <section id="dir-nearby-section" class="module-card" hidden>
+      <h2 id="dir-nearby-title" style="color:#f8e28c;">Sugerencias de Municipios Cercanos</h2>
+      <p class="muted-line" style="margin-bottom:0.85rem;">Otros proveedores activos de esta misma categoría en municipios cercanos del mismo Estado.</p>
+      <div id="dir-nearby-grid" class="dir-grid"></div>
+    </section>
 
     <footer class="public-footer">
-      <button id="btn-open-privacy" class="action-btn" type="button">Aviso de Privacidad (LFPDPPP)</button>
+      <div class="footer-actions">
+        <a class="action-btn action-gold-cta" href="${escapeHtml(params.panelUrl)}/cortesia/CORTESIA-2X1-MES">Prueba Gratuita 40 Días sin Costo</a>
+        <button id="btn-open-privacy" class="action-btn" type="button">Aviso de Privacidad (LFPDPPP)</button>
+      </div>
     </footer>
   </main>
 

@@ -1,15 +1,5 @@
-// Lógica pública anti-XSS (PROHIBIDO innerHTML): limpieza ?origen=nfc, pestañas, horario vivo, doble votación 1x/2x y denuncias
+// Lógica pública anti-XSS (PROHIBIDO innerHTML): pestañas, horario vivo, doble votación 1x/2x y denuncias (Enlaces y QR)
 (() => {
-  // 1. Limpieza visual inmediata de ?origen=nfc tras el conteo en el servidor Cloudflare Edge
-  try {
-    const currentUrl = new URL(window.location.href);
-    if (currentUrl.searchParams.has("origen")) {
-      currentUrl.searchParams.delete("origen");
-      const clean = currentUrl.pathname + (currentUrl.searchParams.toString() ? `?${currentUrl.searchParams.toString()}` : "") + currentUrl.hash;
-      window.history.replaceState(null, "", clean);
-    }
-  } catch {}
-
   const body = document.body;
   const profileId = body.dataset.profileId || "";
   const displayName = body.dataset.displayName || "Perfil";
@@ -41,7 +31,6 @@
     t._timer = setTimeout(() => { t.hidden = true; }, 3800);
   }
 
-  // Menú hamburguesa en Página Web móvil
   const menuBtn = document.getElementById("btn-mobile-menu");
   const navLinks = document.getElementById("web-nav-links");
   if (menuBtn && navLinks) {
@@ -51,7 +40,6 @@
     });
   }
 
-  // Pestañas compactas en vista Tarjeta Virtual / Tarjeta NFC / Llavero NFC
   const cardTabs = document.querySelectorAll(".card-tab");
   if (cardTabs.length > 0) {
     cardTabs.forEach((btn) => {
@@ -66,7 +54,6 @@
     });
   }
 
-  // Indicador dinámico en tiempo real "Abierto" / "Cerrado"
   const openBadge = document.getElementById("live-open-badge");
   if (openBadge) {
     const openStr = openBadge.dataset.open || "";
@@ -84,7 +71,6 @@
     }
   }
 
-  // Beacons anónimos de clics (llamada, WhatsApp, Maps, redes)
   document.querySelectorAll("[data-event]").forEach((node) => {
     node.addEventListener("click", () => {
       const evType = node.dataset.event;
@@ -98,32 +84,24 @@
     });
   });
 
-  // Compartir por WhatsApp y Copiar Enlace limpio (sin ?origen=nfc)
-  const shareBtn = document.getElementById("btn-share-wa");
-  if (shareBtn) {
-    shareBtn.addEventListener("click", () => {
-      const msg = `Te comparto la tarjeta digital de ${displayName}: ${canonicalUrl}`;
-      window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, "_blank", "noopener");
-    });
-  }
-  const copyBtn = document.getElementById("btn-copy-link");
-  if (copyBtn) {
-    copyBtn.addEventListener("click", async () => {
-      try {
-        await navigator.clipboard.writeText(canonicalUrl);
-        toast("Enlace copiado al portapapeles.");
-      } catch {
-        toast(canonicalUrl);
-      }
-    });
-  }
+  document.getElementById("btn-share-wa")?.addEventListener("click", () => {
+    const msg = `Te comparto la tarjeta digital de ${displayName}: ${canonicalUrl}`;
+    window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, "_blank", "noopener");
+  });
 
-  // Modal Aviso de Privacidad LFPDPPP
+  document.getElementById("btn-copy-link")?.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(canonicalUrl);
+      toast("Enlace copiado al portapapeles.");
+    } catch {
+      toast(canonicalUrl);
+    }
+  });
+
   const privacyModal = document.getElementById("privacy-modal");
   document.getElementById("btn-open-privacy")?.addEventListener("click", () => { privacyModal.hidden = false; });
   document.getElementById("btn-close-privacy")?.addEventListener("click", () => { privacyModal.hidden = true; });
 
-  // Sistema de Doble Votación (1× libre vs 2× NIP de servicio contratado "Cliente con NIP")
   if (reviewsEnabled && profileId) {
     const freeBtn = document.getElementById("mode-free-btn");
     const nipBtn = document.getElementById("mode-nip-btn");
@@ -203,7 +181,6 @@
     loadReviews();
   }
 
-  // Buzón de Quejas y Denuncias
   document.getElementById("complaint-form")?.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const res = await fetch(`/api/public/profile/${encodeURIComponent(profileId)}/complaint`, {
