@@ -567,11 +567,14 @@ export function renderSharePromoOgHtml(params: {
   <meta property="og:url" content="${escapeHtml(shareUrl)}" />
   <meta property="og:image" content="${escapeHtml(`${params.origin}/compartir-og.svg`)}" />
   <meta name="twitter:card" content="summary_large_image" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Montserrat:wght@700;800;900&display=swap" />
   <link rel="stylesheet" href="/css/base.css" />
 </head>
 <body class="public-body paused-body" data-share-url="${escapeHtml(shareUrl)}" data-dc-url="${escapeHtml(params.digitalCardUrl)}" data-pw-url="${escapeHtml(params.paginaWebUrl)}">
   <main class="share-og-card">
-    <h1 class="client-public-name-gold" style="margin:0 0 8px">Prueba gratis</h1>
+    <h1 class="client-public-name-gold font-montserrat" style="margin:0 0 8px">Prueba gratis</h1>
 
     <div class="share-og-item">
       <strong>Digital Card</strong>

@@ -35,7 +35,7 @@ function renderShareOgSvg(): Response {
   </defs>
   <rect width="1200" height="630" fill="#000000"/>
   <rect x="44" y="44" width="1112" height="542" rx="32" fill="none" stroke="url(#gold)" stroke-width="6"/>
-  <text x="600" y="210" font-family="Georgia, serif" font-size="86" font-weight="900" text-anchor="middle" fill="url(#gold)">Prueba gratis</text>
+  <text x="600" y="210" font-family="Montserrat, system-ui, sans-serif" font-size="86" font-weight="900" text-anchor="middle" fill="url(#gold)">Prueba gratis</text>
   <text x="600" y="340" font-family="system-ui, sans-serif" font-size="52" font-weight="700" text-anchor="middle" fill="#ffffff">Digital Card</text>
   <text x="600" y="430" font-family="system-ui, sans-serif" font-size="52" font-weight="700" text-anchor="middle" fill="#f3d479">Página Web Express</text>
 </svg>`;

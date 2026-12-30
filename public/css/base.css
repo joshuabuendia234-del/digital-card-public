@@ -999,3 +999,8 @@ button, input, select, textarea {
     font-size: 0.82rem;
   }
 }
+
+.font-montserrat {
+  font-family: 'Montserrat', system-ui, -apple-system, sans-serif !important;
+  letter-spacing: 0.04em;
+}
