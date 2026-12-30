@@ -28,9 +28,7 @@
   if (promoShareBtn) {
     promoShareBtn.addEventListener('click', async () => {
       const shareUrl = body.dataset.shareUrl || window.location.href;
-      const dcUrl = body.dataset.dcUrl || '';
-      const pwUrl = body.dataset.pwUrl || '';
-      const text = `Prueba gratis:\nDigital Card: ${dcUrl}\nPágina Web Express: ${pwUrl}`;
+      const text = 'Prueba gratis Digital Card y Página Web Express:';
       if (navigator.share) {
         await navigator.share({ title: 'Prueba gratis — Digital Card y Página Web Express', text, url: shareUrl }).catch(() => {});
       } else {
