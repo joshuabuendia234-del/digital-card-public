@@ -58,27 +58,29 @@ async function lookupPerfilBySlug(db: D1Database, rawSegment: string): Promise<P
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
-    const pathname = url.pathname.replace(/\/+$/, '') || '/';
+    const rawPath = url.pathname.replace(/\/+$/, '') || '/';
+    const pathname = rawPath.toLowerCase();
     const method = request.method.toUpperCase();
+    const isRead = method === 'GET' || method === 'HEAD';
 
     try {
-      if (pathname.startsWith('/css/') || pathname.startsWith('/js/') || pathname === '/favicon.ico') {
-        return serveAsset(request, env, pathname);
+      if ((pathname.startsWith('/css/') || pathname.startsWith('/js/') || pathname === '/favicon.ico') && isRead) {
+        return serveAsset(request, env, rawPath);
       }
 
-      if (pathname === '/health' && method === 'GET') {
+      if (pathname === '/health' && isRead) {
         return jsonResponse({ ok: true, service: 'Walter Media Studio Public White-Label Worker' });
       }
 
-      if (pathname === '/' && method === 'GET') {
+      if (pathname === '/' && isRead) {
         return Response.redirect(getPanelUrl(env), 302);
       }
 
-      if (pathname === '/compartir-og.svg' && method === 'GET') {
+      if (pathname === '/compartir-og.svg' && isRead) {
         return renderShareOgSvg();
       }
 
-      if (pathname === '/compartir' && method === 'GET') {
+      if (pathname === '/compartir' && isRead) {
         const panelUrl = getPanelUrl(env);
         const pwBase = (env.PAGINAWEB_BASE_URL || panelUrl).replace(/\/+$/, '');
         return htmlResponse(
@@ -92,8 +94,8 @@ export default {
         );
       }
 
-      if (pathname.startsWith('/media/') && method === 'GET') {
-        return handleServeR2Media(pathname.slice('/media/'.length), env);
+      if (pathname.startsWith('/media/') && isRead) {
+        return handleServeR2Media(rawPath.slice('/media/'.length), env);
       }
 
       // Public Review & Complaint endpoints (supports slugs with dots like payasito.com & www.payasito.com)
@@ -105,7 +107,7 @@ export default {
 
       // QR SVG endpoint (used as OG fallback image)
       const qrMatch = pathname.match(/^\/([^/]+)\/qr\.svg$/);
-      if (qrMatch && method === 'GET') {
+      if (qrMatch && isRead) {
         const origin = getPublicOrigin(request, env);
         const svg = generateQrSvg(`${origin}/${decodeURIComponent(qrMatch[1])}`, 1024);
         return new Response(svg, {
@@ -116,19 +118,21 @@ export default {
 
       // vCard (.vcf) download + anonymous descargas_vcard counter increment
       const vcardMatch = pathname.match(/^\/([^/]+)\/vcard\.vcf$/);
-      if (vcardMatch && method === 'GET') {
+      if (vcardMatch && isRead) {
         await ensureBootstrapped(env);
         const perfil = await lookupPerfilBySlug(env.digital, vcardMatch[1]);
         if (!perfil || perfil.estado_perfil !== 'activo') return new Response('Not Found', { status: 404 });
 
-        await env.digital
-          .prepare('UPDATE perfiles SET descargas_vcard = descargas_vcard + 1 WHERE id = ?')
-          .bind(perfil.id)
-          .run();
+        if (method === 'GET') {
+          await env.digital
+            .prepare('UPDATE perfiles SET descargas_vcard = descargas_vcard + 1 WHERE id = ?')
+            .bind(perfil.id)
+            .run();
+        }
 
         const origin = getPublicOrigin(request, env);
         const vcf = buildVCard(perfil, `${origin}/${perfil.slug_final}`);
-        return new Response(vcf, {
+        return new Response(method === 'HEAD' ? null : vcf, {
           status: 200,
           headers: {
             'Content-Type': 'text/vcard; charset=utf-8',
@@ -140,7 +144,7 @@ export default {
 
       // Clean public profile route: /payasito.com (Digital Card) or /www.payasito.com (Página Web Express)
       const slugMatch = pathname.match(/^\/([a-z0-9.-]+)$/);
-      if (slugMatch && method === 'GET') {
+      if (slugMatch && isRead) {
         await ensureBootstrapped(env);
         const perfil = await lookupPerfilBySlug(env.digital, slugMatch[1]);
         if (!perfil || perfil.estado_perfil === 'respaldo_oculto') {
