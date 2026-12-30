@@ -1,10 +1,23 @@
-/* Tema 5: Industrial (Gris acero + acento ámbar + encabezado cliente siempre oro sobre negro) */
+/* Tema 5: Industrial (Acero grafito, geometría sólida, acentos ámbar técnico) */
 .theme-industrial {
-  --page-bg: #1c1e21;
-  --card-bg: #26292e;
-  --text-main: #f3f4f6;
-  --text-muted: #9ca3af;
+  --bg-page: #1b1f24;
+  --bg-card: #252b32;
+  --text-main: #f1f5f9;
+  --text-muted: #94a3b8;
+  --border-card: #475569;
   --accent: #f59e0b;
-  --accent-text: #111827;
-  --border-color: rgba(245, 158, 11, 0.28);
+  --accent-text: #0f172a;
+  --radius-card: 4px;
+  --radius-btn: 4px;
+  --shadow-card: 0 6px 0 rgba(0, 0, 0, 0.35);
+}
+
+.theme-industrial .card-section {
+  border-top: 3px solid #f59e0b;
+}
+
+.theme-industrial .section-heading {
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: #fbbf24;
 }

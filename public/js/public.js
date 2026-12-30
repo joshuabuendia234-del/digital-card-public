@@ -1,202 +1,237 @@
-// Lógica pública anti-XSS (PROHIBIDO innerHTML): pestañas, horario vivo, doble votación 1x/2x y denuncias (Enlaces y QR)
-(() => {
+/**
+ * Walter Media Studio — Public White-Label View Script (Anti-XSS: zero innerHTML)
+ */
+(function () {
+  'use strict';
+
   const body = document.body;
-  const profileId = body.dataset.profileId || "";
-  const displayName = body.dataset.displayName || "Perfil";
-  const canonicalUrl = body.dataset.canonicalUrl || window.location.href;
-  const reviewsEnabled = body.dataset.reviewsEnabled === "1";
+  const slug = body.dataset.slug || '';
+  const publicUrl = body.dataset.publicUrl || window.location.href;
 
-  function el(tag, attrs = {}, children = []) {
-    const n = document.createElement(tag);
-    for (const [k, v] of Object.entries(attrs || {})) {
-      if (v === null || v === undefined || v === false) continue;
-      if (k === "className") n.className = String(v);
-      else if (k === "text") n.textContent = String(v);
-      else n.setAttribute(k, String(v));
-    }
-    const list = Array.isArray(children) ? children : [children];
-    for (const c of list) {
-      if (c === null || c === undefined || c === false) continue;
-      n.appendChild(typeof c === "string" || typeof c === "number" ? document.createTextNode(String(c)) : c);
-    }
-    return n;
-  }
-
-  function toast(msg) {
-    const t = document.getElementById("toast");
-    if (!t) return;
-    t.textContent = msg;
-    t.hidden = false;
-    clearTimeout(t._timer);
-    t._timer = setTimeout(() => { t.hidden = true; }, 3800);
-  }
-
-  const menuBtn = document.getElementById("btn-mobile-menu");
-  const navLinks = document.getElementById("web-nav-links");
-  if (menuBtn && navLinks) {
-    menuBtn.addEventListener("click", () => navLinks.classList.toggle("open"));
-    navLinks.querySelectorAll("a").forEach((a) => {
-      a.addEventListener("click", () => navLinks.classList.remove("open"));
-    });
-  }
-
-  const cardTabs = document.querySelectorAll(".card-tab");
-  if (cardTabs.length > 0) {
-    cardTabs.forEach((btn) => {
-      btn.addEventListener("click", () => {
-        cardTabs.forEach((b) => b.classList.remove("active"));
-        btn.classList.add("active");
-        const target = btn.dataset.target;
-        document.querySelectorAll("[data-card-tab]").forEach((sec) => {
-          sec.hidden = target !== "all" && sec.dataset.cardTab !== target;
-        });
-      });
-    });
-  }
-
-  const openBadge = document.getElementById("live-open-badge");
-  if (openBadge) {
-    const openStr = openBadge.dataset.open || "";
-    const closeStr = openBadge.dataset.close || "";
-    if (/^\d{2}:\d{2}$/.test(openStr) && /^\d{2}:\d{2}$/.test(closeStr)) {
-      const now = new Date();
-      const curMin = now.getHours() * 60 + now.getMinutes();
-      const [oh, om] = openStr.split(":").map(Number);
-      const [ch, cm] = closeStr.split(":").map(Number);
-      const isOpen = curMin >= oh * 60 + om && curMin <= ch * 60 + cm;
-      openBadge.textContent = isOpen ? "Abierto ahora" : "Cerrado ahora";
-      openBadge.classList.add(isOpen ? "is-open" : "is-closed");
-    } else {
-      openBadge.hidden = true;
-    }
-  }
-
-  document.querySelectorAll("[data-event]").forEach((node) => {
-    node.addEventListener("click", () => {
-      const evType = node.dataset.event;
-      if (!profileId || !evType) return;
-      fetch(`/api/public/profile/${encodeURIComponent(profileId)}/event`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ type: evType }),
-        keepalive: true,
-      }).catch(() => {});
-    });
-  });
-
-  document.getElementById("btn-share-wa")?.addEventListener("click", () => {
-    const msg = `Te comparto la tarjeta digital de ${displayName}: ${canonicalUrl}`;
-    window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, "_blank", "noopener");
-  });
-
-  document.getElementById("btn-copy-link")?.addEventListener("click", async () => {
+  function getDeviceFingerprint() {
     try {
-      await navigator.clipboard.writeText(canonicalUrl);
-      toast("Enlace copiado al portapapeles.");
+      let fp = localStorage.getItem('wms_fp_token');
+      if (!fp) {
+        const arr = new Uint8Array(12);
+        crypto.getRandomValues(arr);
+        fp = Array.from(arr, (b) => b.toString(16).padStart(2, '0')).join('');
+        localStorage.setItem('wms_fp_token', fp);
+      }
+      return `${fp}|${screen.width}x${screen.height}|${Intl.DateTimeFormat().resolvedOptions().timeZone || ''}`;
     } catch {
-      toast(canonicalUrl);
+      return `${screen.width}x${screen.height}`;
     }
-  });
-
-  const privacyModal = document.getElementById("privacy-modal");
-  document.getElementById("btn-open-privacy")?.addEventListener("click", () => { privacyModal.hidden = false; });
-  document.getElementById("btn-close-privacy")?.addEventListener("click", () => { privacyModal.hidden = true; });
-
-  if (reviewsEnabled && profileId) {
-    const freeBtn = document.getElementById("mode-free-btn");
-    const nipBtn = document.getElementById("mode-nip-btn");
-    const modeInput = document.getElementById("review-mode-input");
-    const nipInput = document.getElementById("review-nip");
-
-    freeBtn?.addEventListener("click", () => {
-      freeBtn.classList.add("active");
-      nipBtn.classList.remove("active");
-      modeInput.value = "free";
-      nipInput.hidden = true;
-      nipInput.required = false;
-    });
-
-    nipBtn?.addEventListener("click", () => {
-      nipBtn.classList.add("active");
-      freeBtn.classList.remove("active");
-      modeInput.value = "service_nip";
-      nipInput.hidden = false;
-      nipInput.required = true;
-    });
-
-    async function loadReviews() {
-      const res = await fetch(`/api/public/profile/${encodeURIComponent(profileId)}/reviews`);
-      const data = await res.json().catch(() => ({ items: [], average: 0, total_reviews: 0 }));
-      const badge = document.getElementById("reviews-summary-badge");
-      if (badge) badge.textContent = `★ ${Number(data.average || 0).toFixed(1)} (${data.total_reviews || 0})`;
-
-      const list = document.getElementById("reviews-list");
-      if (!list) return;
-      while (list.firstChild) list.removeChild(list.firstChild);
-
-      if (!data.items || data.items.length === 0) {
-        list.appendChild(el("p", { className: "muted-line", text: "Aún no hay opiniones registradas. ¡Sé el primero en calificar!" }));
-        return;
-      }
-
-      data.items.forEach((r) => {
-        const stars = "★".repeat(r.rating) + "☆".repeat(5 - r.rating);
-        list.appendChild(
-          el("article", { className: "review-card" }, [
-            el("div", { className: "row-between" }, [
-              el("strong", { text: r.author_name }),
-              r.badge_label ? el("span", { className: "badge-nip", text: r.badge_label }) : null,
-            ]),
-            el("div", { style: "color:#d4af37; font-size:0.95rem; margin:0.2rem 0;", text: stars }),
-            r.comment ? el("p", { text: r.comment }) : null,
-          ])
-        );
-      });
-    }
-
-    document.getElementById("review-form")?.addEventListener("submit", async (ev) => {
-      ev.preventDefault();
-      const payload = {
-        author_name: document.getElementById("review-author").value,
-        rating: Number(document.getElementById("review-rating").value),
-        comment: document.getElementById("review-comment").value,
-        vote_mode: modeInput.value,
-        service_nip: nipInput.value,
-      };
-      const res = await fetch(`/api/public/profile/${encodeURIComponent(profileId)}/reviews`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      const out = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        toast(out.error || "No se pudo registrar tu calificación.");
-        return;
-      }
-      ev.target.reset();
-      toast(out.vote_weight === 2 ? "¡Gracias! Calificación registrada como Cliente con NIP (2×)." : "¡Gracias por tu calificación!");
-      loadReviews();
-    });
-
-    loadReviews();
   }
 
-  document.getElementById("complaint-form")?.addEventListener("submit", async (ev) => {
-    ev.preventDefault();
-    const res = await fetch(`/api/public/profile/${encodeURIComponent(profileId)}/complaint`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        reason: document.getElementById("complaint-reason").value,
-        details: document.getElementById("complaint-details").value,
-      }),
+  // Native Web Share button on /compartir promo OG card
+  const promoShareBtn = document.getElementById('btn-native-share-promo');
+  if (promoShareBtn) {
+    promoShareBtn.addEventListener('click', async () => {
+      const shareUrl = body.dataset.shareUrl || window.location.href;
+      const dcUrl = body.dataset.dcUrl || '';
+      const pwUrl = body.dataset.pwUrl || '';
+      const text = `Prueba gratis:\nDigital Card: ${dcUrl}\nPágina Web Express: ${pwUrl}`;
+      if (navigator.share) {
+        await navigator.share({ title: 'Prueba gratis — Digital Card y Página Web Express', text, url: shareUrl }).catch(() => {});
+      } else {
+        await navigator.clipboard.writeText(shareUrl).catch(() => {});
+        promoShareBtn.textContent = '¡Enlace copiado!';
+        setTimeout(() => (promoShareBtn.textContent = 'Compartir enlace'), 2000);
+      }
     });
-    const out = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      toast(out.error || "No se pudo enviar tu reporte.");
-      return;
-    }
-    ev.target.reset();
-    toast(out.message || "Reporte recibido.");
+  }
+
+  // Conditional Tabs
+  const tabBtns = document.querySelectorAll('.public-tab-btn');
+  const tabPanels = document.querySelectorAll('.public-tab-panel');
+  tabBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const targetId = btn.getAttribute('data-tab-target');
+      tabBtns.forEach((b) => {
+        const active = b === btn;
+        b.classList.toggle('is-active', active);
+        b.setAttribute('aria-selected', active ? 'true' : 'false');
+      });
+      tabPanels.forEach((p) => p.classList.toggle('is-active', p.id === targetId));
+    });
   });
+
+  // Copy link
+  const copyBtn = document.getElementById('btn-copy-profile-link');
+  if (copyBtn) {
+    copyBtn.addEventListener('click', async () => {
+      await navigator.clipboard.writeText(publicUrl).catch(() => {});
+      copyBtn.textContent = '¡Enlace copiado!';
+      setTimeout(() => (copyBtn.textContent = 'Copiar Enlace'), 2000);
+    });
+  }
+
+  document.querySelectorAll('[data-copy-text]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const text = btn.getAttribute('data-copy-text') || '';
+      await navigator.clipboard.writeText(text).catch(() => {});
+      const orig = btn.textContent;
+      btn.textContent = 'Copiado';
+      setTimeout(() => (btn.textContent = orig), 1500);
+    });
+  });
+
+  // Modals
+  function wireModal(triggerId, modalId) {
+    const btn = document.getElementById(triggerId);
+    const modal = document.getElementById(modalId);
+    if (btn && modal) btn.addEventListener('click', () => modal.showModal());
+  }
+  wireModal('btn-open-privacy', 'modal-privacy');
+  wireModal('btn-open-complaint', 'modal-complaint');
+
+  document.querySelectorAll('[data-close-modal]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.getAttribute('data-close-modal');
+      const dlg = id ? document.getElementById(id) : null;
+      if (dlg) dlg.close();
+    });
+  });
+
+  // Lightbox
+  const lightbox = document.getElementById('modal-lightbox');
+  const lbImg = document.getElementById('lightbox-img');
+  const lbCap = document.getElementById('lightbox-caption');
+  document.querySelectorAll('.gallery-item').forEach((fig) => {
+    fig.addEventListener('click', () => {
+      const img = fig.querySelector('img');
+      const cap = fig.querySelector('figcaption');
+      if (img && lbImg && lightbox) {
+        lbImg.src = img.src;
+        lbImg.alt = img.alt || '';
+        if (lbCap) lbCap.textContent = cap ? cap.textContent : '';
+        lightbox.showModal();
+      }
+    });
+  });
+
+  // Star rating picker + SHA-256 1-per-device submission
+  const ratingIn = document.getElementById('review-rating');
+  const stars = document.querySelectorAll('.star-btn');
+  function paintStars(v) {
+    stars.forEach((b) => b.classList.toggle('is-filled', Number(b.getAttribute('data-star')) <= v));
+  }
+  if (stars.length > 0 && ratingIn) {
+    paintStars(5);
+    stars.forEach((b) => {
+      b.addEventListener('click', () => {
+        const val = Number(b.getAttribute('data-star')) || 5;
+        ratingIn.value = String(val);
+        paintStars(val);
+      });
+    });
+  }
+
+  const revForm = document.getElementById('review-form');
+  if (revForm) {
+    revForm.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const fb = document.getElementById('review-feedback');
+      const authorEl = document.getElementById('review-author');
+      const commentEl = document.getElementById('review-comment');
+      if (fb) {
+        fb.textContent = 'Enviando calificación...';
+        fb.className = 'form-feedback';
+      }
+
+      const res = await fetch(`/api/public/profile/${encodeURIComponent(slug)}/review`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          authorName: authorEl ? authorEl.value.trim() : '',
+          rating: Number(ratingIn ? ratingIn.value : 5),
+          comment: commentEl ? commentEl.value.trim() : '',
+          deviceFingerprint: getDeviceFingerprint(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (fb) {
+          fb.textContent = data.error || 'No se pudo enviar.';
+          fb.className = 'form-feedback is-error';
+        }
+        return;
+      }
+      if (fb) {
+        fb.textContent = '¡Gracias! Tu calificación fue registrada.';
+        fb.className = 'form-feedback is-ok';
+      }
+      if (authorEl) authorEl.value = '';
+      if (commentEl) commentEl.value = '';
+
+      const avgEl = document.getElementById('header-rating-avg');
+      const totEl = document.getElementById('header-rating-total');
+      if (avgEl && data.reputation) avgEl.textContent = Number(data.reputation.average).toFixed(1);
+      if (totEl && data.reputation) totEl.textContent = String(data.reputation.total);
+
+      const list = document.getElementById('reviews-list');
+      if (list && data.review) {
+        const empty = list.querySelector('.empty-reviews');
+        if (empty) empty.remove();
+        const art = document.createElement('article');
+        art.className = 'review-item';
+        const head = document.createElement('div');
+        head.className = 'review-item-head';
+        const strong = document.createElement('strong');
+        strong.textContent = data.review.autor;
+        const st = document.createElement('span');
+        st.className = 'stars-gold';
+        st.textContent = '★'.repeat(data.review.calificacion) + '☆'.repeat(5 - data.review.calificacion);
+        head.appendChild(strong);
+        head.appendChild(st);
+        art.appendChild(head);
+        if (data.review.comentario) {
+          const p = document.createElement('p');
+          p.textContent = data.review.comentario;
+          art.appendChild(p);
+        }
+        const t = document.createElement('time');
+        t.textContent = String(data.review.fecha || '').slice(0, 10);
+        art.appendChild(t);
+        list.prepend(art);
+      }
+    });
+  }
+
+  const compForm = document.getElementById('complaint-form');
+  if (compForm) {
+    compForm.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const reasonEl = document.getElementById('complaint-reason');
+      const detailsEl = document.getElementById('complaint-details');
+      const fb = document.getElementById('complaint-feedback');
+      if (fb) {
+        fb.textContent = 'Enviando denuncia...';
+        fb.className = 'form-feedback';
+      }
+
+      const res = await fetch(`/api/public/profile/${encodeURIComponent(slug)}/complaint`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          reason: reasonEl ? reasonEl.value : '',
+          details: detailsEl ? detailsEl.value.trim() : '',
+          deviceFingerprint: getDeviceFingerprint(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (fb) {
+          fb.textContent = data.error || 'No se pudo enviar.';
+          fb.className = 'form-feedback is-error';
+        }
+        return;
+      }
+      if (fb) {
+        fb.textContent = data.message || 'Reporte enviado.';
+        fb.className = 'form-feedback is-ok';
+      }
+      if (detailsEl) detailsEl.value = '';
+    });
+  }
 })();

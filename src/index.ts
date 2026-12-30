@@ -1,167 +1,201 @@
-import { handlePublicApi } from "./api/public";
-import { applySecurityHeaders, htmlResponse } from "./lib/security";
-import { logStructured, nowIso, safeJsonParse } from "./lib/utils";
-import { renderDirectoryHtml } from "./ssr/directoryPage";
-import { renderPausedOrSuspendedPage, renderPublicProfileHtml } from "./ssr/publicPage";
+import type { Env, PerfilRow, ResenaRow } from './types';
+import { ensureBootstrapped, getConfigGlobal } from './lib/bootstrap';
+import { generateQrSvg } from './lib/qr';
+import { htmlResponse, jsonResponse, SECURITY_HEADERS, withSecurityHeaders } from './lib/security';
+import { buildVCard } from './lib/utils';
+import { handleServeR2Media, handleSubmitComplaint, handleSubmitReview } from './api/public';
+import { renderExpiredPauseHtml, renderPublicProfileHtml, renderSharePromoOgHtml } from './ssr/publicPage';
 
-async function loadPrivacyAndCourtesy(env: Env): Promise<{ privacyText: string; courtesyUrl: string }> {
-  const rows = await env.digital
-    .prepare("SELECT key, value FROM platform_settings WHERE key IN ('legal_texts_json','default_courtesy_code')")
-    .all<{ key: string; value: string }>();
-  const map: Record<string, string> = {};
-  for (const r of rows.results || []) map[r.key] = r.value;
-  const lt = safeJsonParse<Record<string, string>>(map.legal_texts_json, {});
-  const code = map.default_courtesy_code || "CORTESIA-2X1-MES";
-  return {
-    privacyText:
-      lt.privacy_lfpdppp ||
-      "Aviso de Privacidad (LFPDPPP de México): DIGITAL CARD protege tus datos conforme a la LFPDPPP, no publica tu colonia y emplea un hash criptográfico SHA-256 irreversible con bloqueo de 120 días tras baja.",
-    courtesyUrl: `${env.CLIENT_PANEL_URL}/cortesia/${encodeURIComponent(code)}`,
-  };
+function getPublicOrigin(request: Request, env: Env): string {
+  const reqUrl = new URL(request.url);
+  if (reqUrl.hostname === 'localhost' || reqUrl.hostname === '127.0.0.1') return reqUrl.origin;
+  return (env.PUBLIC_SITE_URL || reqUrl.origin).replace(/\/+$/, '');
 }
 
-async function serveProfileBySlug(
-  env: Env,
-  ctx: ExecutionContext,
-  slug: string,
-  canonicalUrl: string
-): Promise<Response> {
-  const row = await env.digital
-    .prepare(
-      `SELECT p.*, u.legal_full_name
-       FROM profiles p
-       JOIN users u ON u.id = p.user_id
-       WHERE p.slug = ? AND p.profile_type IN ('virtual', 'web') AND COALESCE(p.tipo_perfil,'interno') = 'interno'
-       LIMIT 1`
-    )
-    .bind(slug)
-    .first<Record<string, unknown>>();
+function getPanelUrl(env: Env): string {
+  return (env.CLIENT_PANEL_URL || env.PANEL_URL || 'https://digitalcardclient.waltermediastudio.com').replace(/\/+$/, '');
+}
 
-  if (!row) {
-    return applySecurityHeaders(new Response("Perfil no encontrado.", { status: 404 }));
-  }
+async function serveAsset(request: Request, env: Env, assetPath: string): Promise<Response> {
+  if (!env.ASSETS) return new Response('Static assets binding not available.', { status: 404, headers: SECURITY_HEADERS });
+  const url = new URL(request.url);
+  url.pathname = assetPath;
+  const res = await env.ASSETS.fetch(new Request(url.toString(), { method: 'GET' }));
+  return withSecurityHeaders(res);
+}
 
-  const now = nowIso();
-  const isExpired = row.expires_at ? String(row.expires_at) < now : false;
-  const effectiveStatus = row.status === "suspended" ? "suspended" : isExpired || row.status === "paused" ? "paused" : "active";
-  const displayName = String(row.public_alias || row.legal_full_name || "Perfil");
-
-  if (effectiveStatus !== "active") {
-    return htmlResponse(renderPausedOrSuspendedPage(effectiveStatus, displayName, env.CLIENT_PANEL_URL), 200, "no-store");
-  }
-
-  const profileId = String(row.id);
-
-  ctx.waitUntil(
-    env.digital
-      .prepare(
-        "INSERT INTO profile_metrics (profile_id, visits, updated_at) VALUES (?, 1, ?) ON CONFLICT(profile_id) DO UPDATE SET visits = visits + 1, updated_at = excluded.updated_at"
-      )
-      .bind(profileId, now)
-      .run()
-  );
-
-  const [mediaRes, metricsRow, reviewSummary, meta] = await Promise.all([
-    env.digital
-      .prepare("SELECT * FROM profile_media WHERE profile_id = ? AND is_deleted = 0 ORDER BY sort_order ASC, created_at ASC")
-      .bind(profileId)
-      .all<Record<string, unknown>>(),
-    env.digital
-      .prepare("SELECT visits, vcard_downloads FROM profile_metrics WHERE profile_id = ?")
-      .bind(profileId)
-      .first<{ visits: number; vcard_downloads: number }>(),
-    env.digital
-      .prepare("SELECT COUNT(*) AS cnt, COALESCE(SUM(rating * vote_weight), 0) AS wsum, COALESCE(SUM(vote_weight), 0) AS wtot FROM reviews WHERE profile_id = ?")
-      .bind(profileId)
-      .first<{ cnt: number; wsum: number; wtot: number }>(),
-    loadPrivacyAndCourtesy(env),
-  ]);
-
-  const avg = reviewSummary && reviewSummary.wtot > 0 ? reviewSummary.wsum / reviewSummary.wtot : 0;
-
-  const html = renderPublicProfileHtml({
-    profile: row,
-    ownerLegalName: String(row.legal_full_name || ""),
-    media: mediaRes.results || [],
-    metrics: {
-      visits: (metricsRow?.visits || 0) + 1,
-      vcard_downloads: metricsRow?.vcard_downloads || 0,
-    },
-    ratingAvg: avg,
-    ratingCount: reviewSummary?.cnt || 0,
-    privacyNoticeText: meta.privacyText,
-    courtesyUrl: meta.courtesyUrl,
-    canonicalUrl,
+function renderShareOgSvg(): Response {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <defs>
+    <linearGradient id="gold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#b8860b"/>
+      <stop offset="50%" stop-color="#fcf6ba"/>
+      <stop offset="100%" stop-color="#aa771c"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="630" fill="#000000"/>
+  <rect x="44" y="44" width="1112" height="542" rx="32" fill="none" stroke="url(#gold)" stroke-width="6"/>
+  <text x="600" y="210" font-family="Georgia, serif" font-size="86" font-weight="900" text-anchor="middle" fill="url(#gold)">Prueba gratis</text>
+  <text x="600" y="340" font-family="system-ui, sans-serif" font-size="52" font-weight="700" text-anchor="middle" fill="#ffffff">Digital Card</text>
+  <text x="600" y="430" font-family="system-ui, sans-serif" font-size="52" font-weight="700" text-anchor="middle" fill="#f3d479">Página Web Express</text>
+</svg>`;
+  return new Response(svg, {
+    status: 200,
+    headers: { 'Content-Type': 'image/svg+xml; charset=utf-8', 'Cache-Control': 'public, max-age=86400' },
   });
+}
 
-  return htmlResponse(html, 200, "public, max-age=15");
+async function lookupPerfilBySlug(db: D1Database, rawSegment: string): Promise<PerfilRow | null> {
+  const seg = decodeURIComponent(rawSegment).trim().toLowerCase();
+  if (!seg) return null;
+  let row = await db.prepare('SELECT * FROM perfiles WHERE slug_final = ? LIMIT 1').bind(seg).first<PerfilRow>();
+  if (!row && !seg.endsWith('.com')) {
+    row = await db.prepare('SELECT * FROM perfiles WHERE slug_final = ? LIMIT 1').bind(`${seg}.com`).first<PerfilRow>();
+  }
+  return row || null;
 }
 
 export default {
-  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
-    const path = url.pathname;
+    const pathname = url.pathname.replace(/\/+$/, '') || '/';
+    const method = request.method.toUpperCase();
 
     try {
-      // 1. Raíz '/' -> redirige a la portada de conversión/registro del Panel del Cliente
-      if (path === "/" || path === "") {
-        return Response.redirect(env.CLIENT_PANEL_URL, 302);
+      if (pathname.startsWith('/css/') || pathname.startsWith('/js/') || pathname === '/favicon.ico') {
+        return serveAsset(request, env, pathname);
       }
 
-      // 2. Recursos estáticos CSS / JS
-      if (path.startsWith("/css/") || path.startsWith("/js/") || path === "/favicon.ico") {
-        const asset = await env.ASSETS.fetch(request);
-        return applySecurityHeaders(asset);
+      if (pathname === '/health' && method === 'GET') {
+        return jsonResponse({ ok: true, service: 'Walter Media Studio Public White-Label Worker' });
       }
 
-      // 3. Multimedia desde R2 (env.card)
-      if (path.startsWith("/media/")) {
-        const key = decodeURIComponent(path.slice("/media/".length));
-        if (!key || key.includes("..") || key.startsWith("backups/")) {
-          return applySecurityHeaders(new Response("Not Found", { status: 404 }));
-        }
-        const obj = await env.card.get(key);
-        if (!obj) return applySecurityHeaders(new Response("Not Found", { status: 404 }));
-        const headers = new Headers();
-        obj.writeHttpMetadata(headers);
-        headers.set("ETag", obj.httpEtag);
-        headers.set("Cache-Control", "public, max-age=31536000, immutable");
-        return applySecurityHeaders(new Response(obj.body, { status: 200, headers }));
+      if (pathname === '/' && method === 'GET') {
+        return Response.redirect(getPanelUrl(env), 302);
       }
 
-      // 4. API Pública (/api/directorio y /api/public/*)
-      if (path === "/api/directorio" || path.startsWith("/api/public/")) {
-        return handlePublicApi(request, env, url);
+      if (pathname === '/compartir-og.svg' && method === 'GET') {
+        return renderShareOgSvg();
       }
 
-      // 5. Módulo Independiente de Directorio Público (/directorio)
-      if (path === "/directorio" || path === "/directorio/") {
-        const meta = await loadPrivacyAndCourtesy(env);
+      if (pathname === '/compartir' && method === 'GET') {
+        const panelUrl = getPanelUrl(env);
+        const pwBase = (env.PAGINAWEB_BASE_URL || panelUrl).replace(/\/+$/, '');
         return htmlResponse(
-          renderDirectoryHtml({
-            panelUrl: env.CLIENT_PANEL_URL,
-            privacyNoticeText: meta.privacyText,
+          renderSharePromoOgHtml({
+            origin: getPublicOrigin(request, env),
+            digitalCardUrl: `${panelUrl}/`,
+            paginaWebUrl: `${pwBase}/paginaweb`,
           }),
           200,
-          "public, max-age=30"
+          'public, max-age=300'
         );
       }
 
-      // 6. Ruta limpia de perfil público (/{slug} — Enlace y QR)
-      const slugMatch = path.match(/^\/([a-z0-9][a-z0-9-]{0,79})\/?$/i);
-      if (slugMatch) {
-        const slug = slugMatch[1].toLowerCase();
-        const canonical = `${env.PUBLIC_SITE_URL}/${encodeURIComponent(slug)}`;
-        return serveProfileBySlug(env, ctx, slug, canonical);
+      if (pathname.startsWith('/media/') && method === 'GET') {
+        return handleServeR2Media(pathname.slice('/media/'.length), env);
       }
 
-      return applySecurityHeaders(new Response("Página no encontrada.", { status: 404 }));
+      // Public Review & Complaint endpoints (supports slugs with dots like payasito.com & www.payasito.com)
+      const revMatch = pathname.match(/^\/api\/public\/profile\/([^/]+)\/review$/);
+      if (revMatch && method === 'POST') return handleSubmitReview(revMatch[1], request, env);
+
+      const compMatch = pathname.match(/^\/api\/public\/profile\/([^/]+)\/complaint$/);
+      if (compMatch && method === 'POST') return handleSubmitComplaint(compMatch[1], request, env);
+
+      // QR SVG endpoint (used as OG fallback image)
+      const qrMatch = pathname.match(/^\/([^/]+)\/qr\.svg$/);
+      if (qrMatch && method === 'GET') {
+        const origin = getPublicOrigin(request, env);
+        const svg = generateQrSvg(`${origin}/${decodeURIComponent(qrMatch[1])}`, 1024);
+        return new Response(svg, {
+          status: 200,
+          headers: { 'Content-Type': 'image/svg+xml; charset=utf-8', 'Cache-Control': 'public, max-age=86400' },
+        });
+      }
+
+      // vCard (.vcf) download + anonymous descargas_vcard counter increment
+      const vcardMatch = pathname.match(/^\/([^/]+)\/vcard\.vcf$/);
+      if (vcardMatch && method === 'GET') {
+        await ensureBootstrapped(env);
+        const perfil = await lookupPerfilBySlug(env.digital, vcardMatch[1]);
+        if (!perfil || perfil.estado_perfil !== 'activo') return new Response('Not Found', { status: 404 });
+
+        await env.digital
+          .prepare('UPDATE perfiles SET descargas_vcard = descargas_vcard + 1 WHERE id = ?')
+          .bind(perfil.id)
+          .run();
+
+        const origin = getPublicOrigin(request, env);
+        const vcf = buildVCard(perfil, `${origin}/${perfil.slug_final}`);
+        return new Response(vcf, {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/vcard; charset=utf-8',
+            'Content-Disposition': `attachment; filename="${perfil.slug_final}.vcf"`,
+            'X-Content-Type-Options': 'nosniff',
+          },
+        });
+      }
+
+      // Clean public profile route: /payasito.com (Digital Card) or /www.payasito.com (Página Web Express)
+      const slugMatch = pathname.match(/^\/([a-z0-9.-]+)$/);
+      if (slugMatch && method === 'GET') {
+        await ensureBootstrapped(env);
+        const perfil = await lookupPerfilBySlug(env.digital, slugMatch[1]);
+        if (!perfil || perfil.estado_perfil === 'respaldo_oculto') {
+          return new Response('Perfil no encontrado', { status: 404, headers: SECURITY_HEADERS });
+        }
+
+        const config = await getConfigGlobal(env);
+        const origin = getPublicOrigin(request, env);
+        const publicUrl = `${origin}/${perfil.slug_final}`;
+        const nowIso = new Date().toISOString();
+        const isExpired = perfil.es_cuenta_admin !== 1 && Boolean(perfil.fecha_vencimiento && perfil.fecha_vencimiento < nowIso);
+
+        if (perfil.estado_perfil === 'pausado' || isExpired) {
+          if (isExpired && perfil.estado_perfil === 'activo') {
+            await env.digital
+              .prepare("UPDATE perfiles SET estado_perfil = 'pausado', fecha_pausa_o_baja = COALESCE(fecha_pausa_o_baja, ?), updated_at = ? WHERE id = ?")
+              .bind(nowIso, nowIso, perfil.id)
+              .run();
+          }
+          return htmlResponse(renderExpiredPauseHtml(perfil, config, publicUrl), 200, 'no-store');
+        }
+
+        // Increment anonymous visits counter
+        await env.digital.prepare('UPDATE perfiles SET visitas = visitas + 1 WHERE id = ?').bind(perfil.id).run();
+
+        const [reviewsRes, agg] = await Promise.all([
+          env.digital
+            .prepare('SELECT * FROM resenas WHERE perfil_id = ? ORDER BY fecha DESC LIMIT 30')
+            .bind(perfil.id)
+            .all<ResenaRow>(),
+          env.digital
+            .prepare('SELECT COUNT(*) as total, COALESCE(AVG(calificacion), 0) as avg_rating FROM resenas WHERE perfil_id = ?')
+            .bind(perfil.id)
+            .first<{ total: number; avg_rating: number }>(),
+        ]);
+
+        return htmlResponse(
+          renderPublicProfileHtml({
+            perfil,
+            reviews: reviewsRes.results || [],
+            avgRating: Number((agg?.avg_rating || 0).toFixed(1)),
+            totalReviews: agg?.total || 0,
+            origin,
+            panelUrl: getPanelUrl(env),
+            config,
+          }),
+          200,
+          'no-store'
+        );
+      }
+
+      return jsonResponse({ error: 'Página no encontrada' }, 404);
     } catch (err) {
-      logStructured("error", "Unhandled error in public worker", {
-        path,
-        error: err instanceof Error ? err.message : String(err),
-      });
-      return applySecurityHeaders(new Response("Error temporal en el servidor perimetral.", { status: 500 }));
+      console.error('Public Worker error:', err);
+      return jsonResponse({ error: 'Error interno en la vista pública.' }, 500);
     }
   },
-} satisfies ExportedHandler<Env>;
+};

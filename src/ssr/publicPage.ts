@@ -1,483 +1,601 @@
-import { escapeHtml, isAllowedExternalUrl, isValidGoogleMapsUrl } from "../lib/security";
-import { safeJsonParse } from "../lib/utils";
+import type {
+  BankInfo,
+  ConfigGlobal,
+  CostItem,
+  FaqItem,
+  LinkItem,
+  LogroItem,
+  MultimediaJson,
+  PerfilRow,
+  PromotionItem,
+  ResenaRow,
+  SecondaryPhone,
+  ThemeName,
+  WeeklySchedule,
+} from '../types';
+import { escapeHtml, sanitizeExternalUrl } from '../lib/security';
+import {
+  buildWhatsAppUrl,
+  evaluateScheduleStatus,
+  formatE164,
+  parseExternalVideoUrl,
+  safeJsonParse,
+  VALID_THEMES,
+} from '../lib/utils';
 
-export interface PublicProfileData {
-  profile: Record<string, unknown>;
-  ownerLegalName: string;
-  media: Array<Record<string, unknown>>;
-  metrics: { visits: number; vcard_downloads: number };
-  ratingAvg: number;
-  ratingCount: number;
-  privacyNoticeText: string;
-  courtesyUrl: string;
-  canonicalUrl: string;
+const DAY_LABELS: Array<[keyof WeeklySchedule, string]> = [
+  ['monday', 'Lunes'],
+  ['tuesday', 'Martes'],
+  ['wednesday', 'Miércoles'],
+  ['thursday', 'Jueves'],
+  ['friday', 'Viernes'],
+  ['saturday', 'Sábado'],
+  ['sunday', 'Domingo'],
+];
+
+function starsStr(avg: number): string {
+  const n = Math.round(avg);
+  return '★'.repeat(Math.max(0, Math.min(5, n))) + '☆'.repeat(Math.max(0, 5 - n));
 }
 
-const VALID_THEMES = new Set(["corporativo", "minimalista", "creativo", "ejecutivo", "industrial"]);
+export function renderPublicProfileHtml(params: {
+  perfil: PerfilRow;
+  reviews: ResenaRow[];
+  avgRating: number;
+  totalReviews: number;
+  origin: string;
+  panelUrl: string;
+  config: ConfigGlobal;
+}): string {
+  const { perfil, reviews, avgRating, totalReviews, origin, panelUrl, config } = params;
+  const isWeb = perfil.producto === 'pagina_web';
+  const safeTheme: ThemeName = VALID_THEMES.includes(perfil.tema) ? perfil.tema : 'corporativo';
+  const displayName = (perfil.nombre_publico || perfil.nombre_legal || perfil.slug_final).trim();
+  const publicUrl = `${origin}/${perfil.slug_final}`;
 
-export function renderPausedOrSuspendedPage(status: string, displayName: string, panelUrl: string): string {
-  const title = status === "suspended" ? "Perfil Suspendido" : "Servicio En Pausa";
-  const msg =
-    status === "suspended"
-      ? "Este perfil ha sido suspendido por el administrador de la plataforma."
-      : "Este servicio se encuentra temporalmente En Pausa. Sus datos, fotos, enlace y código QR permanecen intactos hasta su renovación.";
+  const primaryTel = formatE164(perfil.codigo_pais, perfil.telefono_principal);
+  const waHref = buildWhatsAppUrl(perfil.codigo_pais, perfil.telefono_principal, `Hola ${displayName}`);
+  const secondaryPhones = safeJsonParse<SecondaryPhone[]>(perfil.telefonos_secundarios_json, []);
+  const schedule = safeJsonParse<Partial<WeeklySchedule>>(perfil.horario_json, {});
+  const schedStatus = evaluateScheduleStatus(schedule, perfil.timezone || 'America/Mexico_City');
+  const costs = safeJsonParse<CostItem[]>(perfil.costos_json, []);
+  const promos = safeJsonParse<PromotionItem[]>(perfil.promociones_json, []);
+  const faq = safeJsonParse<FaqItem[]>(perfil.faq_json, []);
+  const logros = safeJsonParse<LogroItem[]>(perfil.logros_json, []);
+  const enlaces = safeJsonParse<LinkItem[]>(perfil.enlaces_json, []);
+  const bankInfo = safeJsonParse<BankInfo>(perfil.datos_bancarios_json, {});
+  const multimedia = safeJsonParse<MultimediaJson>(perfil.multimedia_json, { galeria: [], instalaciones: [], videos: [] });
+
+  const fotoPerfilUrl = perfil.foto_perfil_key ? `/media/${encodeURI(perfil.foto_perfil_key)}` : null;
+  const logoUrl = perfil.logo_key ? `/media/${encodeURI(perfil.logo_key)}` : null;
+  const heroUrl = perfil.hero_key ? `/media/${encodeURI(perfil.hero_key)}` : null;
+
+  // Dynamic Open Graph tags for WhatsApp & Facebook preview image without clicking
+  const ogTitle = perfil.profesion_categoria ? `${displayName} — ${perfil.profesion_categoria}` : displayName;
+  const ogDesc =
+    perfil.eslogan ||
+    perfil.quienes_somos?.slice(0, 155) ||
+    `${displayName} | ${isWeb ? 'Sitio Web Oficial' : 'Contacto Directo'}`;
+  const ogImage = fotoPerfilUrl
+    ? `${origin}${fotoPerfilUrl}`
+    : heroUrl
+      ? `${origin}${heroUrl}`
+      : multimedia.galeria?.[0]?.key
+        ? `${origin}/media/${encodeURI(multimedia.galeria[0].key)}`
+        : `${origin}/${perfil.slug_final}/qr.svg`;
+
+  const locParts = [perfil.domicilio_fisico, perfil.municipio_ciudad, perfil.estado_ubicacion].filter(Boolean);
+  const locText = locParts.join(', ');
+
+  // Conditional tabs
+  const hasAbout = Boolean(perfil.quienes_somos && perfil.quienes_somos.trim());
+  const hasSchedule = schedStatus.hasSchedule;
+  const hasCosts = costs.length > 0;
+  const hasPromos = promos.length > 0;
+  const hasLogros = logros.length > 0;
+  const hasFaq = isWeb && faq.length > 0;
+  const hasBank = Boolean(bankInfo.bankName || bankInfo.holder || bankInfo.clabe || bankInfo.accountNumber);
+  const hasOwnGateways = Boolean(perfil.paypal_url || perfil.mercadopago_url || perfil.stripe_url);
+
+  const tabs: Array<{ id: string; label: string }> = [];
+  if (hasAbout) tabs.push({ id: 'tab-about', label: 'Quiénes somos' });
+  if (hasSchedule) tabs.push({ id: 'tab-schedule', label: 'Horario' });
+  if (hasCosts) tabs.push({ id: 'tab-costs', label: 'Costos' });
+  if (hasPromos) tabs.push({ id: 'tab-promos', label: 'Promociones' });
+  if (hasLogros) tabs.push({ id: 'tab-logros', label: 'Logros' });
+
+  const shareWaHref = `https://wa.me/?text=${encodeURIComponent(`${displayName} — ${publicUrl}`)}`;
+  const freeCtaHref = isWeb ? `${panelUrl}/paginaweb` : `${panelUrl}/`;
+  const freeCtaText = isWeb ? 'Crea tu Página Web Express gratis' : 'Crea tu Digital Card gratis';
+
   return `<!DOCTYPE html>
 <html lang="es">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>${escapeHtml(displayName)} — ${escapeHtml(title)}</title>
-  <link rel="stylesheet" href="/css/base.css">
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(ogTitle)}</title>
+  <meta name="description" content="${escapeHtml(ogDesc)}" />
+  <link rel="canonical" href="${escapeHtml(publicUrl)}" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="${escapeHtml(ogTitle)}" />
+  <meta property="og:description" content="${escapeHtml(ogDesc)}" />
+  <meta property="og:url" content="${escapeHtml(publicUrl)}" />
+  <meta property="og:image" content="${escapeHtml(ogImage)}" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="${escapeHtml(ogTitle)}" />
+  <meta name="twitter:description" content="${escapeHtml(ogDesc)}" />
+  <meta name="twitter:image" content="${escapeHtml(ogImage)}" />
+  <link rel="stylesheet" href="/css/base.css" />
+  <link rel="stylesheet" href="/css/themes/${safeTheme}.css" />
 </head>
-<body class="status-page">
-  <main class="credential-shell">
-    <section class="client-name-hero">
-      <h1 class="client-gold-name">${escapeHtml(displayName)}</h1>
+<body class="public-body theme-${safeTheme} type-${perfil.producto}" data-slug="${escapeHtml(perfil.slug_final)}" data-public-url="${escapeHtml(publicUrl)}">
+  ${
+    isWeb
+      ? `<nav class="web-top-nav" aria-label="Navegación principal">
+          <strong class="brand-gold">${escapeHtml(displayName)}</strong>
+          <div class="web-top-nav-links">
+            <a href="#contacto">Contacto</a>
+            ${tabs.length > 0 ? '<a href="#informacion">Información</a>' : ''}
+            ${(multimedia.galeria || []).length > 0 ? '<a href="#galeria">Galería</a>' : ''}
+            ${(multimedia.instalaciones || []).length > 0 ? '<a href="#instalaciones">Instalaciones</a>' : ''}
+            ${hasFaq ? '<a href="#faq">FAQ</a>' : ''}
+            <a href="#opiniones">Opiniones</a>
+          </div>
+        </nav>`
+      : ''
+  }
+
+  <main class="public-shell">
+    ${isWeb && heroUrl ? `<img class="web-hero-panoramic" src="${escapeHtml(heroUrl)}" alt="${escapeHtml(displayName)}" />` : ''}
+
+    <!-- FIXED CLIENT-ONLY HEADER: ALWAYS SOLID BLACK #000000 + GOLD TEXT ACROSS ALL 5 THEMES (STRICT BRAND SEPARATION) -->
+    <header class="client-hero-black">
+      <div class="client-hero-media">
+        ${
+          fotoPerfilUrl
+            ? `<img class="client-avatar" src="${escapeHtml(fotoPerfilUrl)}" alt="${escapeHtml(displayName)}" loading="eager" />`
+            : `<div class="client-avatar client-avatar-fallback" aria-hidden="true">${escapeHtml(displayName.slice(0, 2).toUpperCase())}</div>`
+        }
+        ${logoUrl ? `<img class="client-optional-logo" src="${escapeHtml(logoUrl)}" alt="Logotipo de ${escapeHtml(displayName)}" loading="eager" />` : ''}
+      </div>
+
+      ${perfil.profesion_categoria ? `<p class="client-profession-label">${escapeHtml(perfil.profesion_categoria)}</p>` : ''}
+      <h1 class="client-public-name-gold">${escapeHtml(displayName)}</h1>
+      ${perfil.eslogan ? `<p class="client-tagline">${escapeHtml(perfil.eslogan)}</p>` : ''}
+
+      <!-- TOP CLIENT WHATSAPP BUTTON (ALWAYS VISIBLE — MANDATORY PHONE) -->
+      ${
+        waHref
+          ? `<div><a class="wa-top-inline" href="${escapeHtml(waHref)}" target="_blank" rel="noopener noreferrer">WhatsApp Directo</a></div>`
+          : ''
+      }
+
+      <div class="client-header-meta">
+        <a href="#opiniones" class="rating-pill">
+          <span class="stars-gold">${starsStr(avgRating)}</span>
+          <span id="header-rating-avg">${avgRating.toFixed(1)}</span>
+          <span class="rating-count">(<span id="header-rating-total">${totalReviews}</span>)</span>
+        </a>
+        ${
+          hasSchedule
+            ? `<span class="status-pill ${schedStatus.isOpen ? 'is-open' : 'is-closed'}">${schedStatus.isOpen ? 'Abierto' : 'Cerrado'}</span>`
+            : ''
+        }
+      </div>
+    </header>
+
+    <!-- CONTACT & UNLIMITED LINKS -->
+    <section class="card-section" id="contacto">
+      <div class="primary-actions-grid">
+        ${primaryTel ? `<a class="btn-action" href="tel:${escapeHtml(primaryTel)}">Llamar ${escapeHtml(primaryTel)}</a>` : ''}
+        ${waHref ? `<a class="btn-action btn-whatsapp" href="${escapeHtml(waHref)}" target="_blank" rel="noopener noreferrer">WhatsApp</a>` : ''}
+        ${perfil.maps_url ? `<a class="btn-action btn-maps" href="${escapeHtml(perfil.maps_url)}" target="_blank" rel="noopener noreferrer">Google Maps</a>` : ''}
+        ${perfil.correo_publico ? `<a class="btn-action btn-email" href="mailto:${escapeHtml(perfil.correo_publico)}">Correo</a>` : ''}
+      </div>
+
+      ${
+        secondaryPhones.length > 0
+          ? `<div class="secondary-phones-list">${secondaryPhones
+              .map((sp) => {
+                const e164 = formatE164(sp.countryCode, sp.number);
+                return e164 ? `<a class="secondary-phone-chip" href="tel:${escapeHtml(e164)}"><strong>${escapeHtml(sp.label)}:</strong> ${escapeHtml(e164)}</a>` : '';
+              })
+              .join('')}</div>`
+          : ''
+      }
+
+      ${locText ? `<p class="address-line"><strong>Ubicación:</strong> ${escapeHtml(locText)}</p>` : ''}
+      ${perfil.cobertura_estados ? `<p class="address-line"><strong>Cobertura:</strong> ${escapeHtml(perfil.cobertura_estados)}</p>` : ''}
+
+      ${
+        enlaces.length > 0
+          ? `<div class="socials-row" aria-label="Redes sociales y enlaces">${enlaces
+              .map(
+                (lnk) =>
+                  `<a class="social-pill" href="${escapeHtml(sanitizeExternalUrl(lnk.url))}" target="_blank" rel="noopener noreferrer">
+                    <span class="social-badge">${escapeHtml(lnk.platform.slice(0, 2).toUpperCase())}</span>
+                    <span>${escapeHtml(lnk.label)}</span>
+                  </a>`
+              )
+              .join('')}</div>`
+          : ''
+      }
     </section>
-    <div class="module-card" style="text-align:center;">
-      <h2>${escapeHtml(title)}</h2>
-      <p style="margin:0.75rem 0;">${escapeHtml(msg)}</p>
-      <a class="action-btn action-primary" href="${escapeHtml(panelUrl)}">Acceso para Titular</a>
+
+    <!-- CLIENT'S OWN PAYMENT GATEWAYS (ONLY SHOWN IF CLIENT FILLED THEM; COMPLETELY SEPARATE FROM ADMIN) -->
+    ${
+      hasOwnGateways
+        ? `<section class="card-section">
+            <h2 class="section-heading">Pagos en Línea</h2>
+            <div class="pay-gateways-row">
+              ${perfil.mercadopago_url ? `<a class="btn-pay-gw" href="${escapeHtml(perfil.mercadopago_url)}" target="_blank" rel="noopener noreferrer">Pagar con Mercado Pago</a>` : ''}
+              ${perfil.paypal_url ? `<a class="btn-pay-gw" href="${escapeHtml(perfil.paypal_url)}" target="_blank" rel="noopener noreferrer">Pagar con PayPal</a>` : ''}
+              ${perfil.stripe_url ? `<a class="btn-pay-gw" href="${escapeHtml(perfil.stripe_url)}" target="_blank" rel="noopener noreferrer">Pagar con Stripe</a>` : ''}
+            </div>
+          </section>`
+        : ''
+    }
+
+    <!-- CONDITIONAL CONTENT TABS -->
+    ${
+      tabs.length > 0
+        ? `<section class="card-section" id="informacion">
+            <div class="public-tabs-bar" role="tablist">
+              ${tabs
+                .map(
+                  (t, i) =>
+                    `<button type="button" class="public-tab-btn ${i === 0 ? 'is-active' : ''}" role="tab" aria-selected="${i === 0 ? 'true' : 'false'}" data-tab-target="${t.id}">${escapeHtml(t.label)}</button>`
+                )
+                .join('')}
+            </div>
+
+            ${
+              hasAbout
+                ? `<div id="tab-about" class="public-tab-panel ${tabs[0].id === 'tab-about' ? 'is-active' : ''}">
+                    <p class="about-paragraph">${escapeHtml(perfil.quienes_somos).replace(/\n/g, '<br />')}</p>
+                  </div>`
+                : ''
+            }
+
+            ${
+              hasSchedule
+                ? `<div id="tab-schedule" class="public-tab-panel ${tabs[0].id === 'tab-schedule' ? 'is-active' : ''}">
+                    <div class="schedule-status-banner ${schedStatus.isOpen ? 'is-open' : 'is-closed'}">
+                      <strong>${schedStatus.isOpen ? 'Abierto ahora' : 'Cerrado ahora'}</strong>
+                      <span>Hoy: ${escapeHtml(schedStatus.todayHours)}</span>
+                    </div>
+                    <ul class="schedule-list">
+                      ${DAY_LABELS.map(([dk, dl]) => {
+                        const d = schedule[dk];
+                        return `<li class="${schedStatus.todayKey === dk ? 'is-today' : ''}"><span>${escapeHtml(dl)}</span><span>${
+                          d?.enabled && d.open && d.close ? `${escapeHtml(d.open)} - ${escapeHtml(d.close)}` : 'Cerrado'
+                        }</span></li>`;
+                      }).join('')}
+                    </ul>
+                  </div>`
+                : ''
+            }
+
+            ${
+              hasCosts
+                ? `<div id="tab-costs" class="public-tab-panel ${tabs[0].id === 'tab-costs' ? 'is-active' : ''}">
+                    <div class="costs-grid">
+                      ${costs
+                        .map(
+                          (c) => `<article class="cost-card">
+                            ${c.photoKey ? `<img class="cost-thumb" src="/media/${escapeHtml(encodeURI(c.photoKey))}" alt="${escapeHtml(c.title)}" loading="lazy" />` : ''}
+                            <div class="cost-body">
+                              <div class="cost-head"><h3>${escapeHtml(c.title)}</h3><span class="cost-price">$${escapeHtml(c.price.toLocaleString('es-MX'))} ${escapeHtml(c.currency || 'MXN')}</span></div>
+                              ${c.description ? `<p class="cost-desc">${escapeHtml(c.description)}</p>` : ''}
+                            </div>
+                          </article>`
+                        )
+                        .join('')}
+                    </div>
+                  </div>`
+                : ''
+            }
+
+            ${
+              hasPromos
+                ? `<div id="tab-promos" class="public-tab-panel ${tabs[0].id === 'tab-promos' ? 'is-active' : ''}">
+                    <div class="promos-list">
+                      ${promos
+                        .map(
+                          (p) => `<article class="promo-card"><h3>${escapeHtml(p.title)}</h3><p>${escapeHtml(p.description)}</p>${
+                            p.validUntil ? `<small class="promo-valid">Válido hasta: ${escapeHtml(p.validUntil)}</small>` : ''
+                          }</article>`
+                        )
+                        .join('')}
+                    </div>
+                  </div>`
+                : ''
+            }
+
+            ${
+              hasLogros
+                ? `<div id="tab-logros" class="public-tab-panel ${tabs[0].id === 'tab-logros' ? 'is-active' : ''}">
+                    <div class="costs-grid">
+                      ${logros
+                        .map(
+                          (l) => `<article class="cost-card">
+                            ${l.photoKey ? `<img class="cost-thumb" src="/media/${escapeHtml(encodeURI(l.photoKey))}" alt="${escapeHtml(l.title)}" loading="lazy" />` : ''}
+                            <div class="cost-body">
+                              <div class="cost-head"><h3>${escapeHtml(l.title)}</h3>${l.year ? `<span class="cost-price">${escapeHtml(l.year)}</span>` : ''}</div>
+                              ${l.issuer ? `<p class="cost-desc">${escapeHtml(l.issuer)}</p>` : ''}
+                            </div>
+                          </article>`
+                        )
+                        .join('')}
+                    </div>
+                  </div>`
+                : ''
+            }
+          </section>`
+        : ''
+    }
+
+    <!-- OPTIONAL BANKING INFO -->
+    ${
+      hasBank
+        ? `<section class="card-section">
+            <h2 class="section-heading">Datos Bancarios</h2>
+            <dl class="bank-grid">
+              ${bankInfo.bankName ? `<div><dt>Banco</dt><dd>${escapeHtml(bankInfo.bankName)}</dd></div>` : ''}
+              ${bankInfo.holder ? `<div><dt>Titular</dt><dd>${escapeHtml(bankInfo.holder)}</dd></div>` : ''}
+              ${bankInfo.clabe ? `<div><dt>CLABE</dt><dd class="mono-copy">${escapeHtml(bankInfo.clabe)} <button type="button" class="btn-mini-copy" data-copy-text="${escapeHtml(bankInfo.clabe)}">Copiar</button></dd></div>` : ''}
+            </dl>
+          </section>`
+        : ''
+    }
+
+    <!-- PHOTO GALLERY & EXTERNAL VIDEOS -->
+    ${
+      (multimedia.galeria || []).length > 0 || (multimedia.videos || []).length > 0
+        ? `<section class="card-section" id="galeria">
+            <h2 class="section-heading">Galería</h2>
+            ${
+              (multimedia.galeria || []).length > 0
+                ? `<div class="photo-gallery-grid">${multimedia.galeria
+                    .map(
+                      (g) => `<figure class="gallery-item"><img class="gallery-img" src="/media/${escapeHtml(encodeURI(g.key))}" alt="${escapeHtml(g.caption || displayName)}" loading="lazy" />${
+                        g.caption ? `<figcaption>${escapeHtml(g.caption)}</figcaption>` : ''
+                      }</figure>`
+                    )
+                    .join('')}</div>`
+                : ''
+            }
+            ${
+              (multimedia.videos || []).length > 0
+                ? `<div class="videos-grid">${multimedia.videos
+                    .map((v) => {
+                      const p = parseExternalVideoUrl(v.url);
+                      if (p?.embedUrl) {
+                        return `<div class="video-card"><iframe src="${escapeHtml(p.embedUrl)}" title="Video" loading="lazy" allowfullscreen></iframe>${
+                          v.caption ? `<p class="video-caption">${escapeHtml(v.caption)}</p>` : ''
+                        }</div>`;
+                      }
+                      return `<a class="video-external-link" href="${escapeHtml(v.url)}" target="_blank" rel="noopener noreferrer">Ver video (${escapeHtml(p?.provider || 'externo')})${
+                        v.caption ? ` — ${escapeHtml(v.caption)}` : ''
+                      }</a>`;
+                    })
+                    .join('')}</div>`
+                : ''
+            }
+          </section>`
+        : ''
+    }
+
+    <!-- EXCLUSIVE "NUESTRAS INSTALACIONES" FOR PÁGINA WEB EXPRESS -->
+    ${
+      isWeb && (multimedia.instalaciones || []).length > 0
+        ? `<section class="card-section" id="instalaciones">
+            <h2 class="section-heading">Nuestras instalaciones</h2>
+            <div class="photo-gallery-grid">
+              ${multimedia.instalaciones
+                .map(
+                  (g) => `<figure class="gallery-item"><img class="gallery-img" src="/media/${escapeHtml(encodeURI(g.key))}" alt="${escapeHtml(g.caption || 'Instalaciones')}" loading="lazy" />${
+                    g.caption ? `<figcaption>${escapeHtml(g.caption)}</figcaption>` : ''
+                  }</figure>`
+                )
+                .join('')}
+            </div>
+          </section>`
+        : ''
+    }
+
+    <!-- EXCLUSIVE FAQ ACCORDION FOR PÁGINA WEB EXPRESS -->
+    ${
+      hasFaq
+        ? `<section class="card-section" id="faq">
+            <h2 class="section-heading">Preguntas Frecuentes</h2>
+            <div class="promos-list">
+              ${faq.map((f) => `<details class="review-item"><summary><strong>${escapeHtml(f.q)}</strong></summary><p>${escapeHtml(f.a)}</p></details>`).join('')}
+            </div>
+          </section>`
+        : ''
+    }
+
+    <!-- VCARD & SHARE UTILITIES -->
+    <section class="card-section">
+      <div class="utility-grid">
+        <a class="btn-utility" href="/${escapeHtml(perfil.slug_final)}/vcard.vcf" download>Guardar Contacto (.vcf)</a>
+        <a class="btn-utility" href="${escapeHtml(shareWaHref)}" target="_blank" rel="noopener noreferrer">Compartir por WhatsApp</a>
+        <button type="button" class="btn-utility" id="btn-copy-profile-link">Copiar Enlace</button>
+      </div>
+    </section>
+
+    <!-- 1-5 STAR REPUTATION (1 VOTE PER DEVICE SHA-256, NON-AI BLACKLIST) -->
+    <section class="card-section" id="opiniones">
+      <h2 class="section-heading">Calificaciones y Opiniones</h2>
+      <form id="review-form" class="review-form" novalidate>
+        <div class="star-picker" role="radiogroup" aria-label="Calificación">
+          <button type="button" class="star-btn" data-star="1">★</button>
+          <button type="button" class="star-btn" data-star="2">★</button>
+          <button type="button" class="star-btn" data-star="3">★</button>
+          <button type="button" class="star-btn" data-star="4">★</button>
+          <button type="button" class="star-btn" data-star="5">★</button>
+        </div>
+        <input type="hidden" id="review-rating" value="5" />
+        <input type="text" id="review-author" placeholder="Tu nombre" maxlength="60" required />
+        <textarea id="review-comment" rows="3" placeholder="Escribe tu comentario respetuoso..." maxlength="500"></textarea>
+        <button type="submit" class="btn-submit-review">Enviar Calificación</button>
+        <p id="review-feedback" class="form-feedback" aria-live="polite"></p>
+      </form>
+      <div id="reviews-list" class="reviews-list">
+        ${
+          reviews.length === 0
+            ? `<p class="empty-reviews">Sé el primero en dejar una calificación.</p>`
+            : reviews
+                .map(
+                  (r) => `<article class="review-item"><div class="review-item-head"><strong>${escapeHtml(r.autor)}</strong><span class="stars-gold">${starsStr(r.calificacion)}</span></div>${
+                    r.comentario ? `<p>${escapeHtml(r.comentario)}</p>` : ''
+                  }<time>${escapeHtml(r.fecha.slice(0, 10))}</time></article>`
+                )
+                .join('')
+        }
+      </div>
+    </section>
+
+    <!-- DISCREET FOOTER CTA + PRIVACY + COMPLAINTS INBOX (NO LOGOUT BUTTON, NO SUPPLIER HEADER BRAND) -->
+    <footer class="public-footer">
+      <div><a class="footer-free-cta" href="${escapeHtml(freeCtaHref)}">${escapeHtml(freeCtaText)}</a></div>
+      <div class="footer-legal-links">
+        <button type="button" class="link-btn" id="btn-open-privacy">Aviso de Privacidad</button>
+        <button type="button" class="link-btn link-btn-warn" id="btn-open-complaint">Buzón de Quejas y Denuncias</button>
+      </div>
+    </footer>
+  </main>
+
+  <!-- FLOATING BOTTOM-RIGHT CLIENT WHATSAPP BUTTON (ALWAYS VISIBLE WHILE SCROLLING) -->
+  ${
+    waHref
+      ? `<a class="wa-floating-btn" href="${escapeHtml(waHref)}" target="_blank" rel="noopener noreferrer" aria-label="Enviar WhatsApp">WhatsApp</a>`
+      : ''
+  }
+
+  <dialog id="modal-privacy" class="dc-modal">
+    <div class="dc-modal-head">
+      <h2>Aviso de Privacidad (LFPDPPP)</h2>
+      <button type="button" class="modal-close" data-close-modal="modal-privacy">×</button>
+    </div>
+    <div class="dc-modal-body preformatted-legal">${escapeHtml(config.texto_privacidad)}</div>
+  </dialog>
+
+  <dialog id="modal-complaint" class="dc-modal">
+    <div class="dc-modal-head">
+      <h2>Buzón de Quejas y Denuncias</h2>
+      <button type="button" class="modal-close" data-close-modal="modal-complaint">×</button>
+    </div>
+    <form id="complaint-form" class="dc-modal-body" novalidate>
+      <p class="modal-helper">Límite: 1 denuncia por dispositivo hacia este perfil. Revisión manual por administración.</p>
+      <select id="complaint-reason" required>
+        <option value="Información falsa o suplantación">Información falsa o suplantación</option>
+        <option value="Contenido inapropiado">Contenido inapropiado</option>
+        <option value="Derechos de autor">Infracción de derechos de autor</option>
+        <option value="Fraude o estafa">Fraude o estafa</option>
+        <option value="Otro motivo fundamentado">Otro motivo fundamentado</option>
+      </select>
+      <textarea id="complaint-details" rows="4" maxlength="1000" required placeholder="Describe los hechos (mínimo 15 caracteres)..."></textarea>
+      <button type="submit" class="btn-submit-complaint">Enviar Denuncia</button>
+      <p id="complaint-feedback" class="form-feedback" aria-live="polite"></p>
+    </form>
+  </dialog>
+
+  <dialog id="modal-lightbox" class="dc-modal dc-lightbox">
+    <button type="button" class="modal-close lightbox-close" data-close-modal="modal-lightbox">×</button>
+    <img id="lightbox-img" src="" alt="" />
+    <p id="lightbox-caption"></p>
+  </dialog>
+
+  <script src="/js/public.js" defer></script>
+</body>
+</html>`;
+}
+
+/**
+ * Neutral Expired Pause Screen ("Página en pausa por falta de renovación")
+ * with Admin global WhatsApp + active global payment gateways (PayPal, Mercado Pago, Stripe) so client can renew directly.
+ */
+export function renderExpiredPauseHtml(perfil: PerfilRow, config: ConfigGlobal, publicUrl: string): string {
+  const prodLabel = perfil.producto === 'pagina_web' ? 'Página Web Express' : 'Digital Card';
+  const waMsg = `Hola, quiero renovar mi ${prodLabel}. Correo: ${perfil.correo_dueno}. Enlace: ${publicUrl}`;
+  const adminWaHref = config.admin_whatsapp ? buildWhatsAppUrl('', config.admin_whatsapp, waMsg) : '';
+
+  return `<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Página en pausa por falta de renovación</title>
+  <link rel="stylesheet" href="/css/base.css" />
+</head>
+<body class="public-body paused-body">
+  <main class="paused-box">
+    <h1 class="client-public-name-gold">Página en pausa por falta de renovación</h1>
+    <p>Tus datos y archivos permanecen resguardados durante 120 días. Si eres el titular, renueva tu anualidad directamente aquí:</p>
+    <div class="pay-gateways-row" style="justify-content:center;margin-top:18px">
+      ${adminWaHref ? `<a class="btn-action btn-whatsapp" href="${escapeHtml(adminWaHref)}" target="_blank" rel="noopener noreferrer">Renovar por WhatsApp</a>` : ''}
+      ${config.admin_mercadopago_url ? `<a class="btn-pay-gw" href="${escapeHtml(config.admin_mercadopago_url)}" target="_blank" rel="noopener noreferrer">Mercado Pago (Nacional)</a>` : ''}
+      ${config.admin_paypal_url ? `<a class="btn-pay-gw" href="${escapeHtml(config.admin_paypal_url)}" target="_blank" rel="noopener noreferrer">PayPal (Internacional)</a>` : ''}
+      ${config.admin_stripe_url ? `<a class="btn-pay-gw" href="${escapeHtml(config.admin_stripe_url)}" target="_blank" rel="noopener noreferrer">Stripe (Internacional)</a>` : ''}
     </div>
   </main>
 </body>
 </html>`;
 }
 
-export function renderPublicProfileHtml(data: PublicProfileData): string {
-  const p = data.profile;
-  const isWeb = p.profile_type === "web";
-  const theme = VALID_THEMES.has(String(p.theme || "")) ? String(p.theme) : "corporativo";
-  const displayName = String(p.public_alias || data.ownerLegalName || "Perfil Profesional");
-  const profession = String(p.especialidad || p.profession_or_category || "");
-  const tagline = String(p.tagline || "");
-  const about = String(p.about_text || "");
-  const mapsUrl = isValidGoogleMapsUrl(String(p.maps_url || "")) ? String(p.maps_url) : "";
-  const emailPublic = String(p.email_public || "");
-  const phoneCC = String(p.phone_country_code || "52").replace(/\D/g, "");
-  const phoneNum = String(p.phone_number || "").replace(/\D/g, "");
-  const waCC = String(p.whatsapp_country_code || phoneCC || "52").replace(/\D/g, "");
-  const waNum = String(p.whatsapp_number || phoneNum || "").replace(/\D/g, "");
-  const estadoOrigen = String(p.estado_origen || p.state_name || "");
-  const municipio = String(p.municipio || p.municipality_name || "");
-
-  const secondaryPhones = safeJsonParse<Array<{ label?: string; number?: string }>>(
-    String(p.secondary_phones_json || "[]"),
-    []
-  ).filter((sp) => sp && sp.number);
-  const schedule = safeJsonParse<{ summary?: string; open_hour?: string; close_hour?: string }>(
-    String(p.schedule_json || "{}"),
-    {}
-  );
-  const costs = safeJsonParse<Array<{ title?: string; price?: string; description?: string }>>(
-    String(p.costs_json || "[]"),
-    []
-  ).filter((c) => c && c.title);
-  const promos = safeJsonParse<string[]>(String(p.promotions_json || "[]"), []).filter(Boolean);
-  const faqs = safeJsonParse<Array<{ q?: string; a?: string }>>(String(p.faq_json || "[]"), []).filter(
-    (f) => f && f.q && f.a
-  );
-  const socials = safeJsonParse<Record<string, string>>(String(p.socials_json || "{}"), {});
-  const clientPayments = safeJsonParse<Record<string, string>>(String(p.payment_links_json || "{}"), {});
-  const coverageStates = safeJsonParse<string[]>(String(p.coverage_states_json || "[]"), []);
-
-  const gallery = data.media.filter((m) => m.media_type === "gallery" && m.r2_key);
-  const facilities = isWeb ? data.media.filter((m) => m.media_type === "facilities" && m.r2_key) : [];
-  const certifications = data.media.filter((m) => m.media_type === "certifications" && m.r2_key);
-  const videos = data.media.filter((m) => m.media_type === "video" && m.external_url);
-
-  const photoUrl = p.profile_photo_key ? `/media/${encodeURIComponent(String(p.profile_photo_key))}` : "";
-  const logoUrl = p.logo_key ? `/media/${encodeURIComponent(String(p.logo_key))}` : "";
-  const heroImgUrl = isWeb && p.hero_image_key ? `/media/${encodeURIComponent(String(p.hero_image_key))}` : "";
-  const ogImage = heroImgUrl || photoUrl || logoUrl;
-  const ogDesc = tagline || about.slice(0, 155) || profession || displayName;
-
-  const waHref = waNum
-    ? `https://wa.me/${waCC}${waNum}?text=${encodeURIComponent(`Hola ${displayName}`)}`
-    : "";
-  const telHref = phoneNum ? `tel:+${phoneCC}${phoneNum}` : "";
-
-  const socialDefs: Array<[string, string]> = [
-    ["facebook", "Facebook"],
-    ["tiktok", "TikTok"],
-    ["youtube", "YouTube"],
-    ["instagram", "Instagram"],
-    ["x", "X"],
-    ["linkedin", "LinkedIn"],
-  ];
-  const socialLinksHtml = [
-    ...socialDefs
-      .filter(([key]) => socials[key] && isAllowedExternalUrl(socials[key]))
-      .map(
-        ([key, label]) =>
-          `<a class="social-pill" data-event="social" href="${escapeHtml(socials[key])}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`
-      ),
-    waHref
-      ? `<a class="social-pill social-wa" data-event="whatsapp" href="${escapeHtml(waHref)}" target="_blank" rel="noopener noreferrer">WhatsApp</a>`
-      : "",
-  ]
-    .filter(Boolean)
-    .join("");
-
-  // Pasarelas de pago PROPIAS del cliente: solo se muestran si tienen datos guardados; vacías se ocultan
-  const paymentDefs: Array<[string, string]> = [
-    ["paypal", "Pagar con PayPal"],
-    ["mercadopago", "Pagar con Mercado Pago"],
-    ["stripe", "Pagar con Stripe"],
-  ];
-  const paymentButtonsHtml = paymentDefs
-    .filter(([k]) => clientPayments[k] && isAllowedExternalUrl(clientPayments[k]))
-    .map(
-      ([key, label]) =>
-        `<a class="action-btn action-primary" href="${escapeHtml(clientPayments[key])}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`
-    )
-    .join("");
-
-  const paymentSectionHtml = paymentButtonsHtml
-    ? `<section id="pagos" class="module-card" data-card-tab="servicios">
-        <h2>Pagar en Línea</h2>
-        <div class="actions-bar">${paymentButtonsHtml}</div>
-      </section>`
-    : "";
-
-  const hasSchedule = Boolean(schedule.summary || (schedule.open_hour && schedule.close_hour));
-  const hasLocation = Boolean(mapsUrl || estadoOrigen || municipio || coverageStates.length > 0);
-  const reviewsEnabled = Number(p.reviews_enabled) === 1;
-
-  const webNavItems: Array<[string, string]> = [["#inicio", "Inicio"]];
-  if (about) webNavItems.push(["#quienes-somos", "Quiénes somos"]);
-  if (gallery.length > 0 || videos.length > 0) webNavItems.push(["#galeria", "Galería"]);
-  if (facilities.length > 0) webNavItems.push(["#instalaciones", "Nuestras instalaciones"]);
-  if (costs.length > 0) webNavItems.push(["#costos", "Costos"]);
-  if (paymentButtonsHtml) webNavItems.push(["#pagos", "Pagar"]);
-  if (promos.length > 0) webNavItems.push(["#promociones", "Promociones"]);
-  if (hasSchedule) webNavItems.push(["#horario", "Horario"]);
-  if (faqs.length > 0) webNavItems.push(["#faq", "FAQ"]);
-  if (certifications.length > 0) webNavItems.push(["#certificaciones", "Logros y Certificaciones"]);
-  webNavItems.push(["#contacto", "Contacto"]);
-  if (reviewsEnabled) webNavItems.push(["#opiniones", "Opiniones"]);
-  webNavItems.push(["#denuncias", "Denuncias"]);
-
-  const webNavbarHtml = isWeb
-    ? `<header class="web-navbar">
-        <div class="web-nav-inner">
-          <a class="web-nav-brand" href="#inicio">${escapeHtml(displayName)}</a>
-          <button id="btn-mobile-menu" class="hamburger-btn" type="button" aria-label="Abrir menú">☰</button>
-          <nav id="web-nav-links" class="web-nav-links">
-            ${webNavItems.map(([href, label]) => `<a href="${href}">${escapeHtml(label)}</a>`).join("")}
-          </nav>
-        </div>
-      </header>`
-    : "";
-
-  const heroCtaUrl = isAllowedExternalUrl(String(p.hero_cta_url || "")) ? String(p.hero_cta_url) : waHref;
-  const webHeroHtml =
-    isWeb && (heroImgUrl || tagline || p.hero_cta_text)
-      ? `<section class="web-hero">
-          ${heroImgUrl ? `<img class="web-hero-img" src="${escapeHtml(heroImgUrl)}" alt="Portada ${escapeHtml(displayName)}">` : ""}
-          <div class="web-hero-overlay">
-            ${tagline ? `<p class="web-hero-tagline">${escapeHtml(tagline)}</p>` : ""}
-            ${heroCtaUrl ? `<a class="action-btn action-primary" data-event="whatsapp" href="${escapeHtml(heroCtaUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(p.hero_cta_text || "Contactar ahora")}</a>` : ""}
-          </div>
-        </section>`
-      : "";
-
-  const headerStarsHtml = reviewsEnabled
-    ? `<div class="header-stars">★ ${data.ratingAvg.toFixed(1)} <span>(${data.ratingCount} opiniones)</span></div>`
-    : "";
-
-  const identityHeaderHtml = `<section id="inicio" class="client-name-hero">
-      <div class="client-hero-flex">
-        ${photoUrl ? `<img class="avatar-img" src="${escapeHtml(photoUrl)}" alt="${escapeHtml(displayName)}">` : ""}
-        <div class="client-hero-text">
-          ${profession ? `<div class="client-profession">${escapeHtml(profession)}</div>` : ""}
-          <h1 class="client-gold-name">${escapeHtml(displayName)}</h1>
-          ${!isWeb && tagline ? `<p class="client-tagline">${escapeHtml(tagline)}</p>` : ""}
-          ${headerStarsHtml}
-        </div>
-        ${logoUrl ? `<img class="client-logo-img" src="${escapeHtml(logoUrl)}" alt="Logotipo ${escapeHtml(displayName)}">` : ""}
-      </div>
-    </section>`;
-
-  const quickActionsHtml = `<section id="contacto" class="module-card actions-bar">
-      ${telHref ? `<a class="action-btn" data-event="call" href="${escapeHtml(telHref)}">Llamar</a>` : ""}
-      ${waHref ? `<a class="action-btn action-wa" data-event="whatsapp" href="${escapeHtml(waHref)}" target="_blank" rel="noopener noreferrer">WhatsApp</a>` : ""}
-      <a class="action-btn action-primary" href="/api/public/profile/${encodeURIComponent(String(p.slug))}/vcard">Guardar Contacto (.vcf)</a>
-      <button id="btn-share-wa" class="action-btn" type="button">Compartir</button>
-      <button id="btn-copy-link" class="action-btn" type="button">Copiar enlace</button>
-      ${secondaryPhones
-        .map(
-          (sp) =>
-            `<a class="action-btn" data-event="call" href="tel:+${escapeHtml(String(sp.number).replace(/\D/g, ""))}">${escapeHtml(sp.label || "Teléfono")}: ${escapeHtml(sp.number)}</a>`
-        )
-        .join("")}
-      ${emailPublic ? `<a class="action-btn" href="mailto:${escapeHtml(emailPublic)}">${escapeHtml(emailPublic)}</a>` : ""}
-    </section>`;
-
-  const aboutHtml = about
-    ? `<section id="quienes-somos" class="module-card" data-card-tab="info">
-        <h2>Quiénes somos</h2>
-        <p class="pre-text">${escapeHtml(about)}</p>
-      </section>`
-    : "";
-
-  const scheduleHtml = hasSchedule
-    ? `<section id="horario" class="module-card" data-card-tab="info">
-        <div class="row-between">
-          <h2>Horario</h2>
-          <span id="live-open-badge" class="open-badge" data-open="${escapeHtml(schedule.open_hour || "")}" data-close="${escapeHtml(schedule.close_hour || "")}">Consultando...</span>
-        </div>
-        ${schedule.summary ? `<p>${escapeHtml(schedule.summary)}</p>` : ""}
-      </section>`
-    : "";
-
-  // Ubicación sin colonia por privacidad y seguridad (solo Municipio, Estado y cobertura + Google Maps oficial)
-  const locationHtml = hasLocation
-    ? `<section id="ubicacion" class="module-card" data-card-tab="info">
-        <h2>Ubicación y Cobertura</h2>
-        ${municipio || estadoOrigen ? `<p>${escapeHtml([municipio, estadoOrigen].filter(Boolean).join(", "))}</p>` : ""}
-        ${coverageStates.length > 0 ? `<p class="muted-line">Cobertura en: ${escapeHtml(coverageStates.join(", "))}</p>` : ""}
-        ${mapsUrl ? `<a class="action-btn" style="margin-top:0.6rem;" data-event="maps" href="${escapeHtml(mapsUrl)}" target="_blank" rel="noopener noreferrer">Abrir en Google Maps</a>` : ""}
-      </section>`
-    : "";
-
-  const costsHtml =
-    costs.length > 0
-      ? `<section id="costos" class="module-card" data-card-tab="servicios">
-          <h2>Costos y Servicios</h2>
-          <div class="${isWeb ? "grid-3" : "stack-list"}">
-            ${costs
-              .map(
-                (c) => `<article class="service-item">
-                  <div class="row-between"><strong>${escapeHtml(c.title)}</strong>${c.price ? `<span class="price-pill">${escapeHtml(c.price)}</span>` : ""}</div>
-                  ${c.description ? `<p class="muted-line">${escapeHtml(c.description)}</p>` : ""}
-                </article>`
-              )
-              .join("")}
-          </div>
-        </section>`
-      : "";
-
-  const promosHtml =
-    promos.length > 0
-      ? `<section id="promociones" class="module-card" data-card-tab="servicios">
-          <h2>Promociones</h2>
-          <ul class="promo-list">${promos.map((pr) => `<li>${escapeHtml(pr)}</li>`).join("")}</ul>
-        </section>`
-      : "";
-
-  const galleryHtml =
-    gallery.length > 0 || videos.length > 0
-      ? `<section id="galeria" class="module-card" data-card-tab="galeria">
-          <h2>Galería</h2>
-          ${
-            gallery.length > 0
-              ? `<div class="${isWeb ? "gallery-grid-web" : "gallery-grid-card"}">
-                  ${gallery
-                    .map(
-                      (g) =>
-                        `<figure class="gallery-fig"><img loading="lazy" src="/media/${encodeURIComponent(String(g.r2_key))}" alt="${escapeHtml(g.caption || displayName)}">${g.caption ? `<figcaption>${escapeHtml(g.caption)}</figcaption>` : ""}</figure>`
-                    )
-                    .join("")}
-                </div>`
-              : ""
-          }
-          ${
-            videos.length > 0
-              ? `<div class="video-grid">
-                  ${videos
-                    .map(
-                      (v) =>
-                        `<div class="video-wrap"><iframe src="${escapeHtml(v.external_url)}" title="${escapeHtml(v.caption || "Video")}" loading="lazy" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe></div>`
-                    )
-                    .join("")}
-                </div>`
-              : ""
-          }
-        </section>`
-      : "";
-
-  const facilitiesHtml =
-    facilities.length > 0
-      ? `<section id="instalaciones" class="module-card">
-          <h2>Nuestras instalaciones</h2>
-          <div class="gallery-grid-web">
-            ${facilities
-              .map(
-                (f) =>
-                  `<figure class="gallery-fig"><img loading="lazy" src="/media/${encodeURIComponent(String(f.r2_key))}" alt="${escapeHtml(f.caption || "Instalaciones")}">${f.caption ? `<figcaption>${escapeHtml(f.caption)}</figcaption>` : ""}</figure>`
-              )
-              .join("")}
-          </div>
-        </section>`
-      : "";
-
-  const certsHtml =
-    certifications.length > 0
-      ? `<section id="certificaciones" class="module-card" data-card-tab="certificaciones">
-          <h2>Logros y Certificaciones</h2>
-          <div class="${isWeb ? "gallery-grid-web" : "gallery-grid-card"}">
-            ${certifications
-              .map(
-                (c) =>
-                  `<figure class="gallery-fig"><img loading="lazy" src="/media/${encodeURIComponent(String(c.r2_key))}" alt="${escapeHtml(c.caption || "Certificación")}">${c.caption ? `<figcaption>${escapeHtml(c.caption)}</figcaption>` : ""}</figure>`
-              )
-              .join("")}
-          </div>
-        </section>`
-      : "";
-
-  const faqHtml =
-    isWeb && faqs.length > 0
-      ? `<section id="faq" class="module-card">
-          <h2>Preguntas Frecuentes</h2>
-          <div class="faq-accordion">
-            ${faqs
-              .map(
-                (f) => `<details class="faq-item"><summary>${escapeHtml(f.q)}</summary><p>${escapeHtml(f.a)}</p></details>`
-              )
-              .join("")}
-          </div>
-        </section>`
-      : "";
-
-  const socialsSectionHtml = socialLinksHtml
-    ? `<section class="module-card">
-        <h2>Redes Sociales</h2>
-        <div class="socials-row">${socialLinksHtml}</div>
-      </section>`
-    : "";
-
-  const reviewsHtml = reviewsEnabled
-    ? `<section id="opiniones" class="module-card">
-        <div class="row-between">
-          <h2>Opiniones y Estrellas</h2>
-          <strong id="reviews-summary-badge">★ ${data.ratingAvg.toFixed(1)} (${data.ratingCount})</strong>
-        </div>
-        <div class="vote-mode-tabs">
-          <button id="mode-free-btn" class="vote-tab active" type="button">Votar libremente (1×)</button>
-          <button id="mode-nip-btn" class="vote-tab" type="button">Votar con NIP de servicio contratado (2×)</button>
-        </div>
-        <form id="review-form" class="public-form">
-          <input id="review-mode-input" type="hidden" value="free">
-          <input id="review-author" type="text" required maxlength="80" placeholder="Tu nombre">
-          <select id="review-rating" required>
-            <option value="5">★★★★★ (5 estrellas)</option>
-            <option value="4">★★★★☆ (4 estrellas)</option>
-            <option value="3">★★★☆☆ (3 estrellas)</option>
-            <option value="2">★★☆☆☆ (2 estrellas)</option>
-            <option value="1">★☆☆☆☆ (1 estrella)</option>
-          </select>
-          <input id="review-nip" type="text" placeholder="Código NIP de servicio contratado (ej. SRV-AB12CD)" hidden>
-          <textarea id="review-comment" rows="3" maxlength="600" placeholder="Comparte tu experiencia..."></textarea>
-          <button class="action-btn action-primary" type="submit">Enviar calificación</button>
-        </form>
-        <div id="reviews-list" class="reviews-list"></div>
-      </section>`
-    : "";
-
-  const complaintsHtml = `<section id="denuncias" class="module-card">
-      <h2>Buzón de Quejas y Denuncias</h2>
-      <p class="muted-line">Si detectas contenido ilícito, engañoso o suplantación de identidad, repórtalo de forma anónima (1 reporte por dispositivo).</p>
-      <form id="complaint-form" class="public-form">
-        <select id="complaint-reason" required>
-          <option value="Información engañosa o falsa">Información engañosa o falsa</option>
-          <option value="Suplantación de identidad">Suplantación de identidad</option>
-          <option value="Contenido ilícito o prohibido">Contenido ilícito o prohibido</option>
-          <option value="Fraude o extorsión">Fraude o extorsión</option>
-          <option value="Otro motivo grave">Otro motivo grave</option>
-        </select>
-        <textarea id="complaint-details" rows="2" required minlength="10" maxlength="1000" placeholder="Describe brevemente los hechos..."></textarea>
-        <button class="action-btn" type="submit">Enviar Reporte</button>
-      </form>
-    </section>`;
-
-  const cardTabsHtml = !isWeb
-    ? `<nav id="card-compact-tabs" class="card-tabs" aria-label="Secciones de la tarjeta">
-        <button class="card-tab active" data-target="all" type="button">Todo</button>
-        ${about || hasSchedule || hasLocation ? `<button class="card-tab" data-target="info" type="button">Info</button>` : ""}
-        ${costs.length > 0 || promos.length > 0 || paymentButtonsHtml ? `<button class="card-tab" data-target="servicios" type="button">Servicios</button>` : ""}
-        ${gallery.length > 0 || videos.length > 0 ? `<button class="card-tab" data-target="galeria" type="button">Galería</button>` : ""}
-        ${certifications.length > 0 ? `<button class="card-tab" data-target="certificaciones" type="button">Logros</button>` : ""}
-      </nav>`
-    : "";
-
-  const counterHtml =
-    Number(p.show_visit_counter) === 1
-      ? `<div class="visit-counter">Visitas totales: <strong>${data.metrics.visits}</strong></div>`
-      : "";
-
-  const floatingWaHtml =
-    Number(p.show_floating_whatsapp) !== 0 && waHref
-      ? `<a class="floating-wa" data-event="whatsapp" href="${escapeHtml(waHref)}" target="_blank" rel="noopener noreferrer" aria-label="WhatsApp">WhatsApp</a>`
-      : "";
-
-  const footerHtml = `<footer class="public-footer">
-      ${counterHtml}
-      <div class="footer-actions">
-        <a class="action-btn action-gold-cta" href="${escapeHtml(data.courtesyUrl)}">¿Quieres tu Paquete Integral 2x1 gratuito (40 días)?</a>
-        <button id="btn-open-privacy" class="action-btn" type="button">Aviso de Privacidad (LFPDPPP)</button>
-      </div>
-    </footer>`;
-
+/**
+ * Unified OG-Enriched Share Card ("Prueba gratis") for Facebook & WhatsApp previews (/compartir)
+ */
+export function renderSharePromoOgHtml(params: {
+  origin: string;
+  digitalCardUrl: string;
+  paginaWebUrl: string;
+}): string {
+  const shareUrl = `${params.origin}/compartir`;
   return `<!DOCTYPE html>
 <html lang="es">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>${escapeHtml(displayName)}${profession ? ` — ${escapeHtml(profession)}` : ""}</title>
-  <meta name="description" content="${escapeHtml(ogDesc)}">
-  <meta property="og:type" content="website">
-  <meta property="og:title" content="${escapeHtml(displayName)}">
-  <meta property="og:description" content="${escapeHtml(ogDesc)}">
-  <meta property="og:url" content="${escapeHtml(data.canonicalUrl)}">
-  ${ogImage ? `<meta property="og:image" content="${escapeHtml(new URL(ogImage, data.canonicalUrl).toString())}">` : ""}
-  <meta name="twitter:card" content="summary_large_image">
-  <link rel="stylesheet" href="/css/base.css">
-  <link rel="stylesheet" href="/css/themes/${escapeHtml(theme)}.css">
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Prueba gratis — Digital Card y Página Web Express</title>
+  <meta name="description" content="Prueba gratis Digital Card y Página Web Express con enlace limpio y código QR." />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Prueba gratis — Digital Card y Página Web Express" />
+  <meta property="og:description" content="Crea tu Digital Card o tu Página Web Express con prueba gratis." />
+  <meta property="og:url" content="${escapeHtml(shareUrl)}" />
+  <meta property="og:image" content="${escapeHtml(`${params.origin}/compartir-og.svg`)}" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <link rel="stylesheet" href="/css/base.css" />
 </head>
-<body class="${isWeb ? "layout-web" : "layout-card"} theme-${escapeHtml(theme)}"
-      data-profile-id="${escapeHtml(p.id)}"
-      data-display-name="${escapeHtml(displayName)}"
-      data-canonical-url="${escapeHtml(data.canonicalUrl)}"
-      data-reviews-enabled="${reviewsEnabled ? "1" : "0"}">
-  ${webNavbarHtml}
-  <main class="${isWeb ? "web-shell" : "credential-shell"}">
-    ${identityHeaderHtml}
-    ${webHeroHtml}
-    ${quickActionsHtml}
-    ${cardTabsHtml}
-    ${aboutHtml}
-    ${scheduleHtml}
-    ${costsHtml}
-    ${paymentSectionHtml}
-    ${promosHtml}
-    ${galleryHtml}
-    ${facilitiesHtml}
-    ${certsHtml}
-    ${faqHtml}
-    ${locationHtml}
-    ${socialsSectionHtml}
-    ${reviewsHtml}
-    ${complaintsHtml}
-    ${footerHtml}
-  </main>
+<body class="public-body paused-body" data-share-url="${escapeHtml(shareUrl)}" data-dc-url="${escapeHtml(params.digitalCardUrl)}" data-pw-url="${escapeHtml(params.paginaWebUrl)}">
+  <main class="share-og-card">
+    <h1 class="client-public-name-gold" style="margin:0 0 8px">Prueba gratis</h1>
 
-  ${floatingWaHtml}
-
-  <div id="privacy-modal" class="modal-backdrop" hidden>
-    <div class="modal-card">
-      <div class="row-between">
-        <h3>Aviso de Privacidad (LFPDPPP — México)</h3>
-        <button id="btn-close-privacy" class="action-btn" type="button">Cerrar ×</button>
+    <div class="share-og-item">
+      <strong>Digital Card</strong>
+      <p class="mono-copy" style="margin:6px 0;color:#fff;word-break:break-all">${escapeHtml(params.digitalCardUrl)}</p>
+      <div class="primary-actions-grid">
+        <a class="btn-action" href="${escapeHtml(params.digitalCardUrl)}">Abrir Digital Card</a>
+        <a class="btn-action btn-whatsapp" href="https://wa.me/?text=${encodeURIComponent(`Prueba gratis Digital Card: ${params.digitalCardUrl}`)}" target="_blank" rel="noopener noreferrer">WhatsApp</a>
       </div>
-      <p style="margin-top:0.75rem;">${escapeHtml(data.privacyNoticeText)}</p>
     </div>
-  </div>
 
-  <div id="toast" class="toast" hidden></div>
+    <div class="share-og-item">
+      <strong>Página Web Express</strong>
+      <p class="mono-copy" style="margin:6px 0;color:#fff;word-break:break-all">${escapeHtml(params.paginaWebUrl)}</p>
+      <div class="primary-actions-grid">
+        <a class="btn-action" href="${escapeHtml(params.paginaWebUrl)}">Abrir Página Web Express</a>
+        <a class="btn-action btn-whatsapp" href="https://wa.me/?text=${encodeURIComponent(`Prueba gratis Página Web Express: ${params.paginaWebUrl}`)}" target="_blank" rel="noopener noreferrer">WhatsApp</a>
+      </div>
+    </div>
 
-  <script src="/js/public.js"></script>
+    <div style="margin-top:18px">
+      <button type="button" id="btn-native-share-promo" class="btn-pay-gw" style="width:100%;cursor:pointer">Compartir enlace</button>
+    </div>
+  </main>
+  <script src="/js/public.js" defer></script>
 </body>
 </html>`;
 }

@@ -1,10 +1,22 @@
-/* Tema 4: Ejecutivo (Oscuro lujo + acentos dorados + encabezado cliente siempre oro sobre negro) */
+/* Tema 4: Ejecutivo (Obsidiana y oro champán de alta gama) */
 .theme-ejecutivo {
-  --page-bg: #0b0b0e;
-  --card-bg: #141419;
-  --text-main: #f4f4f5;
-  --text-muted: #a1a1aa;
+  --bg-page: #0a0a0c;
+  --bg-card: #141418;
+  --text-main: #f5f3ee;
+  --text-muted: #b8b09c;
+  --border-card: rgba(212, 175, 55, 0.32);
   --accent: #d4af37;
   --accent-text: #000000;
-  --border-color: rgba(212, 175, 55, 0.28);
+  --radius-card: 14px;
+  --radius-btn: 10px;
+  --shadow-card: 0 10px 30px rgba(0, 0, 0, 0.55);
+}
+
+.theme-ejecutivo .section-heading {
+  color: #f3d479;
+}
+
+.theme-ejecutivo .btn-utility {
+  border-color: rgba(212, 175, 55, 0.45);
+  color: #f3d479;
 }

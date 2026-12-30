@@ -1,8 +1,8 @@
 {
   "name": "digital-card-public",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "private": true,
-  "description": "DIGITAL CARD - Vista Pública SSR Marca Blanca (Tarjetas Virtuales, Páginas Web, Tarjetas NFC, Llaveros NFC y Directorio Público)",
+  "description": "Walter Media Studio — Vistas Públicas Marca Blanca (Digital Card 480px, Página Web Express www.*.com, WhatsApp Dual, OG /compartir)",
   "type": "module",
   "scripts": {
     "dev": "wrangler dev --port 8787",
